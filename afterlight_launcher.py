@@ -40,16 +40,16 @@ EDITOR_SECRET_TAPS = 15
 # ============================================================================
 LAYOUT_PRESET = {
     "bg":           {"x": 0.500, "y": 0.500, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 0},
-    "radar":        {"x": 0.705, "y": 0.512, "w": 0.870, "h": 0.870, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 1},
-    "character":    {"x": 0.503, "y": 0.518, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 2},
+    "radar":        {"x": 0.689, "y": 0.524, "w": 0.900, "h": 0.930, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 1},
+    "character":    {"x": 0.489, "y": 0.526, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 2},
     "frame":        {"x": 0.507, "y": 0.515, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": False, "z": 3},
     "hazard":       {"x": 0.500, "y": 0.500, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": False, "z": 4},
-    "reticles":     {"x": 0.503, "y": 0.495, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 5},
+    "reticles":     {"x": 0.503, "y": 0.495, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 2},
     "dust":         {"x": 0.500, "y": 0.500, "w": 1.000, "h": 1.000, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 6},
     "online_pill":  {"x": 0.124, "y": 0.965, "w": 0.230, "h": 0.022, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 10},
-    "logo":         {"x": 0.290, "y": 0.360, "w": 0.280, "h": 0.165, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 11},
-    "play_btn":     {"x": 0.278, "y": 0.511, "w": 0.560, "h": 0.365, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 12},
-    "profile_btn":  {"x": 0.292, "y": 0.659, "w": 0.195, "h": 0.072, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 13},
+    "logo":         {"x": 0.288, "y": 0.403, "w": 0.280, "h": 0.255, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 11},
+    "play_btn":     {"x": 0.294, "y": 0.514, "w": 0.430, "h": 0.365, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 12},
+    "profile_btn":  {"x": 0.297, "y": 0.641, "w": 0.365, "h": 0.182, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 13},
     "opt_btn":      {"x": 0.805, "y": 0.058, "w": 0.195, "h": 0.052, "flip_x": False, "flip_y": False, "opacity": 1.00, "visible": True , "z": 14},
 }
 # ============================================================================
@@ -1189,7 +1189,13 @@ class AfterlightLauncherWindow(QWidget):
             if pix is None:
                 continue
             rect = self.get_layer_rect(key)
-            scaled = pix.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            if key == "character":
+                scaled = pix.scaled(rect.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                off_x = rect.x() + (rect.width() - scaled.width()) // 2
+                off_y = rect.y() + (rect.height() - scaled.height()) // 2
+                rect = QRect(off_x, off_y, scaled.width(), scaled.height())
+            else:
+                scaled = pix.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
 
             if key == "character":
                 # Плотная область в координатах окна (расположение остаётся 1-в-1)
@@ -1204,7 +1210,7 @@ class AfterlightLauncherWindow(QWidget):
                 max_w = int(round(rect.width() * 2.0 * dpr))
                 max_h = int(round(rect.height() * 2.0 * dpr))
                 if pix.width() > max_w or pix.height() > max_h:
-                    hi_pix = pix.scaled(max_w, max_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    hi_pix = pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 else:
                     hi_pix = pix
 
@@ -1366,14 +1372,14 @@ class AfterlightLauncherWindow(QWidget):
         cx = int(round(w * d["x"]))
         cy = int(round(h * d["y"]))
 
-        # Гарантируем читаемую высоту стеклянных капсул без изменения координат LAYOUT_PRESET
+        # Плавное масштабирование стеклянных капсул без наезда на системные кнопки
         if key == "online_pill":
-            rh = max(30, rh)
+            rh = max(24, rh)
             top = min(cy - rh // 2, h - rh - 6)
             top = max(6, top)
             return QRect(cx - rw // 2, top, rw, rh)
         if key == "opt_btn":
-            rh = max(34, rh)
+            rh = max(24, rh)
 
         return QRect(cx - rw // 2, cy - rh // 2, rw, rh)
 
@@ -1453,12 +1459,14 @@ class AfterlightLauncherWindow(QWidget):
         w, h = self.width(), self.height()
 
         # Системные стеклянные кнопки окна (свернуть / закрыть) в правом верхнем углу
-        btn_h = max(32, int(h * 0.052))
+        btn_h = max(24, int(h * 0.052))
         ctrl_w = btn_h
         top_y = int(h * 0.032)
         right_m = int(w * 0.025)
+        gap_sys = max(6, int(w * 0.007))
+        min_x = w - right_m - ctrl_w * 2 - gap_sys
         self.cls_btn.setGeometry(w - right_m - ctrl_w, top_y, ctrl_w, btn_h)
-        self.min_btn.setGeometry(w - right_m - ctrl_w * 2 - 8, top_y, ctrl_w, btn_h)
+        self.min_btn.setGeometry(min_x, top_y, ctrl_w, btn_h)
 
         # Раскладка всех UI-виджетов из LAYOUT_PRESET с учётом z-порядка
         ui_ordered = sorted(self.ui_widgets.keys(), key=lambda k: self.layout_cfg[k]["z"])
@@ -1466,6 +1474,11 @@ class AfterlightLauncherWindow(QWidget):
             widget = self.ui_widgets[key]
             d = self.layout_cfg[key]
             rect = self.get_layer_rect(key)
+            # Не даём кнопке оптимизатора наехать на кнопку "—" при сжатии окна
+            if key == "opt_btn" and not self.editor_mode:
+                max_right = min_x - gap_sys
+                if rect.right() > max_right:
+                    rect.moveRight(max_right)
             widget.setGeometry(rect)
             widget.setVisible(bool(d["visible"]))
             widget.raise_()
