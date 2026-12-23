@@ -74,8 +74,8 @@ from PySide6.QtWidgets import (
 
 # ===================== CONSTANTS & PATHS =====================
 
-APP_VERSION = "9.8"
-APP_GITHUB_REPO = ""  # Например: "hatelove-ttv/HATElove_optimizator" (пусто = автообновление выключено)
+APP_VERSION = "0.1"
+APP_GITHUB_REPO = "valentinshkolin-code/project_zomboid_optimizator"
 APP_GITHUB_ASSET_NAME = "HATElove_optimizator.exe"
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 SINGLE_INSTANCE_MUTEX_NAME = "Local\\HATElove_Optimizator_GUI_SingleInstance_v1"
@@ -1703,7 +1703,34 @@ def apply_jvm_patch(cfg):
         "-XX:G1NewSizePercent", "-XX:G1MaxNewSizePercent"
     )
 
-    vm_args = [a for a in data.get("vmArgs", []) if not a.startswith(drop_prefixes)]
+    def _is_gc_or_managed_arg(arg):
+        s = str(arg or "").strip()
+        if s.startswith(drop_prefixes):
+            return True
+        if re.match(r"^-XX:[+-]Use[A-Za-z0-9]+GC$", s):
+            return True
+        if s.startswith("-XX:Shenandoah"):
+            return True
+        return False
+
+    def _ensure_jre_bin_in_lib_path(args_list):
+        out = []
+        found = False
+        for a in args_list:
+            if isinstance(a, str) and a.startswith("-Djava.library.path="):
+                found = True
+                val = a.split("=", 1)[1]
+                parts = [p for p in val.split(";") if p]
+                if not any(p.replace("\\", "/").lower().rstrip("/") == "jre64/bin" for p in parts):
+                    parts.append("jre64/bin")
+                out.append("-Djava.library.path=" + ";".join(parts))
+            else:
+                out.append(a)
+        if not found:
+            out.append("-Djava.library.path=natives/;natives/win64/;.;jre64/bin")
+        return out
+
+    vm_args = [a for a in data.get("vmArgs", []) if not _is_gc_or_managed_arg(a)]
     ram_num = int(re.sub(r"\D", "", str(cfg.get("ram", "10G"))) or "8")
     pretouch = cfg.get("jvm_pretouch", True)
     xms_num = ram_num if pretouch else min(4, max(2, ram_num // 2))
@@ -1743,13 +1770,14 @@ def apply_jvm_patch(cfg):
             "-XX:G1MaxNewSizePercent=40",
         ])
 
+    vm_args = _ensure_jre_bin_in_lib_path(vm_args)
     if PZOPT_AGENT_ARG in vm_args:
         vm_args = [PZOPT_AGENT_ARG] + [a for a in vm_args if a != PZOPT_AGENT_ARG]
     data["vmArgs"] = vm_args
     if isinstance(data.get("windows"), dict):
         for ver_obj in data["windows"].values():
             if isinstance(ver_obj, dict) and isinstance(ver_obj.get("vmArgs"), list):
-                ver_obj["vmArgs"] = [a for a in ver_obj["vmArgs"] if not a.startswith(drop_prefixes)]
+                ver_obj["vmArgs"] = [a for a in ver_obj["vmArgs"] if not _is_gc_or_managed_arg(a)]
 
     ok, check_msg = verify_jvm_args(cfg["pz_dir"], vm_args)
     if not ok:
@@ -8235,23 +8263,50 @@ class LutyOptimizerApp(QMainWindow):
                 self.edit_afterlight_creds(launch_after=True)
             return
 
-        if not is_pzopt_present(pz_dir) and not getattr(self, "_pzopt_prompted_session", False):
+        pzo_present = is_pzopt_present(pz_dir)
+        pzo_current = is_pzopt_installed_current(pz_dir) if pzo_present else False
+        had_pzo_before = (
+            pzo_present
+            or os.path.isfile(os.path.join(pz_dir, "pzopt-installed.txt"))
+            or os.path.isdir(os.path.join(ZOMBOID_USER_DIR, "pzopt"))
+        )
+
+        if (not pzo_present or not pzo_current) and not getattr(self, "_pzopt_prompted_session", False):
             self._pzopt_prompted_session = True
+            if had_pzo_before:
+                dlg_title = "Доступно обновление оптимизатора"
+                dlg_body = (
+                    "Вышло обновление Project Zomboid (или файлы модуля устарели).\n"
+                    "Чтобы игра не вылетала и сохранила высокий FPS, нужно скачать новое обновление PZ_Optimization.\n\n"
+                    "Обновить оптимизатор сейчас перед входом на сервер?"
+                )
+                dlg_ok = "Скачать обновление"
+                dlg_cancel = "Запустить без обновления"
+                loader_title = "Обновление PZ_Optimization"
+            else:
+                dlg_title = "Оптимизатор не установлен"
+                dlg_body = (
+                    "В папке Project Zomboid не найден модуль PZ_Optimization — он значительно повышает FPS "
+                    "и убирает фризы на Build 42.\n\nУстановить его сейчас перед входом на сервер?"
+                )
+                dlg_ok = "Установить оптимизатор"
+                dlg_cancel = "Запустить без него"
+                loader_title = "Установка PZ_Optimization"
+
             ask_opt = CleanDialog(
                 self._active_modal_parent(),
-                "Оптимизатор не установлен",
-                "В папке Project Zomboid не найден модуль PZ_Optimization — он значительно повышает FPS "
-                "и убирает фризы на Build 42.\n\nУстановить его сейчас перед входом на сервер?",
-                ok_text="Установить оптимизатор",
-                cancel_text="Запустить без него",
+                dlg_title,
+                dlg_body,
+                ok_text=dlg_ok,
+                cancel_text=dlg_cancel,
             )
             if ask_opt.exec() == QDialog.Accepted:
                 specs = self.specs or detect_system_specs()
                 self.specs = specs
                 cfg_now = self.collect_config()
                 ok_pzo, msg_pzo = self.run_with_loader(
-                    "Установка PZ_Optimization",
-                    "Скачивание и установка PZ_Optimization...",
+                    loader_title,
+                    "Скачивание и установка актуальной версии PZ_Optimization...",
                     lambda emit: install_pz_optimization(pz_dir, specs=specs, cfg=cfg_now, stage_cb=emit),
                 )
                 self.refresh_mod_buttons()
