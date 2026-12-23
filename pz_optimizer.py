@@ -515,10 +515,13 @@ def download_and_apply_app_update(download_url, stage_cb=None):
         bat_body = (
             "@echo off\r\n"
             "chcp 65001 >nul\r\n"
+            "set \"_MEIPASS2=\"\r\n"
+            "set \"PYINSTALLER_RESET_ENVIRONMENT=1\"\r\n"
             f"set \"PID={os.getpid()}\"\r\n"
             ":wait\r\n"
             "tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul\r\n"
             "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n"
+            "timeout /t 1 /nobreak >nul\r\n"
             f"move /y \"{new_exe}\" \"{cur_exe}\" >nul\r\n"
             f"start \"\" \"{cur_exe}\"\r\n"
             "del \"%~f0\"\r\n"
@@ -526,7 +529,10 @@ def download_and_apply_app_update(download_url, stage_cb=None):
         with open(bat_path, "wb") as bf:
             bf.write(bat_body.encode("utf-8"))
 
-        subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=CREATE_NO_WINDOW)
+        clean_env = os.environ.copy()
+        clean_env.pop("_MEIPASS2", None)
+        clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=CREATE_NO_WINDOW)
         return True, "Обновление загружено — перезапуск оптимизатора..."
     except Exception as e:
         if os.path.exists(new_exe):
@@ -5741,6 +5747,35 @@ class CleanDialog(QDialog):
         btns.addWidget(o_btn, 1)
         lay.addLayout(btns)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.adjustSize()
+        p = self.parentWidget()
+        if p is not None and p.isVisible():
+            geo = p.frameGeometry()
+            x = geo.x() + (geo.width() - self.width()) // 2
+            y = geo.y() + (geo.height() - self.height()) // 2
+            self.move(x, y)
+        else:
+            scr = QApplication.primaryScreen().availableGeometry()
+            self.move(
+                scr.x() + (scr.width() - self.width()) // 2,
+                scr.y() + (scr.height() - self.height()) // 2,
+            )
+
+
+class ChevronComboBox(QComboBox):
+    """QComboBox с чёткой векторной зелёной галочкой вниз у правого края."""
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cx = self.width() - 15.0
+        cy = self.height() * 0.5 + 1.0
+        pen = QPen(QColor(ACCENT_YELLOW), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawLine(QPointF(cx - 4.5, cy - 2.5), QPointF(cx, cy + 2.0))
+        p.drawLine(QPointF(cx, cy + 2.0), QPointF(cx + 4.5, cy - 2.5))
 
 class AfterlightLoginDialog(QDialog):
     """Премиальное glass-окно настройки профилей и дополнительных аккаунтов AFTERLIGHT."""
@@ -5856,7 +5891,7 @@ class AfterlightLoginDialog(QDialog):
         acc_lay.setContentsMargins(10, 8, 10, 8)
         acc_lay.setSpacing(8)
 
-        self.acc_combo = QComboBox()
+        self.acc_combo = ChevronComboBox()
         self.acc_combo.setFixedHeight(34)
         self.acc_combo.setFocusPolicy(Qt.NoFocus)
         self.acc_combo.setCursor(QCursor(Qt.PointingHandCursor))
@@ -5866,14 +5901,17 @@ class AfterlightLoginDialog(QDialog):
                 color: #FFFFFF;
                 border: 1px solid rgba(255, 255, 255, 22);
                 border-radius: 9px;
-                padding: 0 12px;
+                padding: 0 28px 0 12px;
                 font-family: Segoe UI;
                 font-size: 12px;
                 font-weight: 600;
             }
             QComboBox::drop-down {
                 border: none;
-                width: 24px;
+                width: 26px;
+            }
+            QComboBox::down-arrow {
+                image: none;
             }
             QComboBox QAbstractItemView {
                 background-color: #16181E;
@@ -6858,6 +6896,11 @@ class MatteSwitch(QWidget):
         self.setCursor(QCursor(Qt.PointingHandCursor))
         self._checked = bool(checked)
 
+    def set_scale(self, scale):
+        s = max(0.72, min(1.0, float(scale)))
+        self.setFixedSize(max(32, int(round(44 * s))), max(18, int(round(24 * s))))
+        self.update()
+
     def isChecked(self):
         return self._checked
 
@@ -6879,11 +6922,15 @@ class MatteSwitch(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
+        w, h = self.width(), self.height()
+        r = h / 2.0
+        pad = max(2, int(round(h * 0.125)))
+        knob = max(10, h - pad * 2)
         p.setBrush(QColor(ACCENT_YELLOW) if self._checked else QColor("#4A4A52"))
-        p.drawRoundedRect(0, 0, self.width(), self.height(), 12, 12)
-        knob_x = self.width() - 21 if self._checked else 3
+        p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
+        knob_x = w - knob - pad if self._checked else pad
         p.setBrush(QColor("#141416") if self._checked else QColor("#FFFFFF"))
-        p.drawEllipse(knob_x, 3, 18, 18)
+        p.drawEllipse(QRectF(knob_x, pad, knob, knob))
 
 class AutoTuneResultDialog(QDialog):
     def __init__(self, parent, title, summary_text, steam_cmd):
@@ -7014,18 +7061,25 @@ class MatteSegmented(QFrame):
 
     def __init__(self, options, initial):
         super().__init__()
-        self.setStyleSheet(f"QFrame {{ background-color: {BG_INPUT}; border-radius: 10px; border: none; }}")
+        self._compact = len(options) >= 5
+        self._font_px = 10 if self._compact else 11
+        self._pad_x = 4 if self._compact else 6
+        self._radius = 6 if self._compact else 7
+
+        self.setStyleSheet(f"QFrame {{ background-color: {BG_INPUT}; border-radius: 9px; border: none; }}")
         self.value = str(initial)
         self.buttons = {}
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(3, 3, 3, 3)
-        lay.setSpacing(2)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(1 if self._compact else 2)
         for opt in options:
             val, label = opt if isinstance(opt, tuple) else (str(opt), str(opt))
             btn = QPushButton(label)
             btn.setCursor(QCursor(Qt.PointingHandCursor))
-            btn.setFixedHeight(24)
-            btn.setMinimumWidth(max(34, len(label) * 7 + 10))
+            btn.setFixedHeight(22 if self._compact else 24)
+            min_w = max(24, len(label) * 6 + 6) if self._compact else max(30, len(label) * 7 + 8)
+            btn.setMinimumWidth(min_w)
+            btn.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
             btn.clicked.connect(lambda _=False, v=val: self.select(v, emit=True))
             lay.addWidget(btn)
             self.buttons[str(val)] = btn
@@ -7041,11 +7095,19 @@ class MatteSegmented(QFrame):
             self.changed.emit(val)
 
     def _refresh(self):
+        r, fs, px = self._radius, self._font_px, self._pad_x
         for val, btn in self.buttons.items():
             if val == self.value:
-                btn.setStyleSheet("QPushButton { background-color: #FFFFFF; color: #141416; border: none; border-radius: 7px; font-weight: 700; font-size: 11px; padding: 0 7px; }")
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: #FFFFFF; color: #141416; border: none; "
+                    f"border-radius: {r}px; font-weight: 700; font-size: {fs}px; padding: 0 {px}px; }}"
+                )
             else:
-                btn.setStyleSheet(f"QPushButton {{ background-color: transparent; color: {TEXT_SUB}; border: none; border-radius: 7px; font-weight: 600; font-size: 11px; padding: 0 7px; }} QPushButton:hover {{ color: #FFFFFF; }}")
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: transparent; color: {TEXT_SUB}; border: none; "
+                    f"border-radius: {r}px; font-weight: 600; font-size: {fs}px; padding: 0 {px}px; }} "
+                    f"QPushButton:hover {{ color: #FFFFFF; }}"
+                )
 
 
 class SmoothWaveChart(QWidget):
@@ -7982,6 +8044,123 @@ class SwitchesGridOverlay(QFrame):
         super().mousePressEvent(event)
 
 
+class GlassCircleControlButton(QPushButton):
+    """Круглая кнопка управления окном (свернуть / закрыть) 1-в-1 как в лаунчере AFTERLIGHT."""
+    def __init__(self, kind="circle_close", parent=None):
+        super().__init__("", parent)
+        self._kind = kind
+        self._pressed = False
+        self.setCursor(QCursor(Qt.PointingHandCursor))
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFlat(True)
+        self.setStyleSheet("background: transparent; border: none; outline: none;")
+
+    def hitButton(self, pos):
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0 or not self.rect().contains(pos):
+            return False
+        r = min(w, h) * 0.5
+        dx = float(pos.x()) - w * 0.5
+        dy = float(pos.y()) - h * 0.5
+        return (dx * dx + dy * dy) <= (r * r)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.hitButton(event.position().toPoint()):
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._pressed:
+            self._pressed = False
+            self.update()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        rect = self.rect()
+        w, h = float(rect.width()), float(rect.height())
+        if w <= 4 or h <= 4:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        rf = QRectF(rect).adjusted(0.6, 0.6, -0.6, -0.6)
+        path = QPainterPath()
+        path.addEllipse(rf)
+
+        p.save()
+        p.setClipPath(path)
+
+        # Базовая подложка и матовая серо-тёмная тонировка
+        p.fillRect(rect, QColor(18, 22, 32, 195))
+        body_grad = QLinearGradient(0, 0, 0, h)
+        if self._pressed:
+            body_grad.setColorAt(0.0, QColor(14, 15, 17, 124))
+            body_grad.setColorAt(0.5, QColor(10, 11, 13, 144))
+            body_grad.setColorAt(1.0, QColor(16, 17, 20, 128))
+        else:
+            body_grad.setColorAt(0.0, QColor(26, 27, 30, 58))
+            body_grad.setColorAt(0.5, QColor(14, 15, 17, 78))
+            body_grad.setColorAt(1.0, QColor(20, 21, 24, 66))
+        p.fillRect(rect, body_grad)
+
+        # Верхний и нижний блики
+        top_sheen = QLinearGradient(0, 0, 0, h * 0.42)
+        top_sheen.setColorAt(0.0, QColor(255, 255, 255, 26 if not self._pressed else 12))
+        top_sheen.setColorAt(0.45, QColor(255, 255, 255, 7 if not self._pressed else 3))
+        top_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(QRectF(0, 0, w, h * 0.42), top_sheen)
+
+        bot_sheen = QLinearGradient(0, h * 0.68, 0, h)
+        bot_sheen.setColorAt(0.0, QColor(255, 255, 255, 0))
+        bot_sheen.setColorAt(1.0, QColor(235, 238, 242, 22))
+        p.fillRect(QRectF(0, h * 0.68, w, h * 0.32), bot_sheen)
+
+        # Внутренний кант
+        inner_path = QPainterPath()
+        inner_path.addEllipse(rf.adjusted(1.2, 1.2, -1.2, -1.2))
+        inner_grad = QLinearGradient(0, 0, 0, h)
+        inner_grad.setColorAt(0.0, QColor(255, 255, 255, 30))
+        inner_grad.setColorAt(0.5, QColor(255, 255, 255, 6))
+        inner_grad.setColorAt(1.0, QColor(255, 255, 255, 18))
+        p.setPen(QPen(inner_grad, 1.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(inner_path)
+        p.restore()
+
+        # Тень и зеркальная стеклянная кромка
+        p.setPen(QPen(QColor(0, 0, 0, 105), 1.4))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+
+        rim_grad = QLinearGradient(0, 0, w, h)
+        rim_grad.setColorAt(0.00, QColor(255, 255, 255, 240))
+        rim_grad.setColorAt(0.22, QColor(220, 238, 255, 120))
+        rim_grad.setColorAt(0.50, QColor(255, 255, 255, 52))
+        rim_grad.setColorAt(0.78, QColor(200, 228, 255, 130))
+        rim_grad.setColorAt(1.00, QColor(255, 255, 255, 225))
+        p.setPen(QPen(rim_grad, 1.25))
+        p.drawPath(path)
+
+        # Векторная иконка (?, — или ✕)
+        cx, cy = w * 0.5, h * 0.5
+        p.setPen(QPen(QColor("#F4F4F5"), 1.8, Qt.SolidLine, Qt.RoundCap))
+        if self._kind == "circle_min":
+            hw = min(w, h) * 0.22
+            p.drawLine(QPointF(cx - hw, cy), QPointF(cx + hw, cy))
+        elif self._kind == "circle_help":
+            font = QFont("Segoe UI")
+            font.setBold(True)
+            font.setPixelSize(max(12, int(min(w, h) * 0.46)))
+            p.setFont(font)
+            p.setPen(QColor("#F4F4F5"))
+            p.drawText(rect, Qt.AlignCenter, "?")
+        else:
+            d = min(w, h) * 0.19
+            p.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
+            p.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+
+
 class LutyOptimizerApp(QMainWindow):
     def __init__(self, force_path_demo=False, start_in_tray=False):
         super().__init__()
@@ -7992,6 +8171,20 @@ class LutyOptimizerApp(QMainWindow):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self._apply_adaptive_geometry()
+
+        # Размер и позиция 1-в-1 как у лаунчера AFTERLIGHT
+        scr = QApplication.primaryScreen().availableGeometry()
+        target_w = min(1160, int(scr.width() * 0.82))
+        target_h = int(target_w * 9 / 16)
+        if target_h > int(scr.height() * 0.86):
+            target_h = int(scr.height() * 0.86)
+            target_w = int(target_h * 16 / 9)
+        self.setMinimumSize(min(960, target_w), min(540, target_h))
+        self.resize(target_w, target_h)
+        self.move(
+            scr.x() + (scr.width() - target_w) // 2,
+            scr.y() + (scr.height() - target_h) // 2,
+        )
 
         has_cfg_file = os.path.isfile(CONFIG_PATH)
         self.cfg = load_config()
@@ -8006,6 +8199,7 @@ class LutyOptimizerApp(QMainWindow):
         self.path_overlay = None
         self.switches_overlay = None
         self.launcher_win = None
+        self._fade_anim = None
         self._force_path_demo = force_path_demo
         self._start_in_tray = start_in_tray
         self._force_quit = False
@@ -8089,6 +8283,8 @@ class LutyOptimizerApp(QMainWindow):
         self._last_active_view = "launcher"
         if self.launcher_win is None:
             self.launcher_win = AfterlightLauncherWindow(self)
+        if self.isVisible():
+            self.launcher_win.setGeometry(self.geometry())
         self.hide()
         self._bring_window_to_front(self.launcher_win)
         self._refresh_afterlight_status()
@@ -8096,6 +8292,8 @@ class LutyOptimizerApp(QMainWindow):
     def open_optimizer_from_launcher(self):
         self._last_active_view = "optimizer"
         if self.launcher_win is not None:
+            if self.launcher_win.isVisible():
+                self.setGeometry(self.launcher_win.geometry())
             self.launcher_win.hide()
         self._bring_window_to_front(self)
 
@@ -8539,11 +8737,11 @@ class LutyOptimizerApp(QMainWindow):
 
         icon_btn_css = f"QPushButton {{ background-color: {BG_CARD}; color: {TEXT_MAIN}; border: none; border-radius: 16px; font-weight: 700; }} QPushButton:hover {{ background-color: {BG_CARD_ALT}; }}"
 
-        help_b = QPushButton("?")
-        help_b.setFixedSize(32, 32)
+        ctrl_sz = max(32, int(self.height() * 0.052))
+
+        help_b = GlassCircleControlButton("circle_help")
+        help_b.setFixedSize(ctrl_sz, ctrl_sz)
         help_b.setToolTip("Справка")
-        help_b.setCursor(QCursor(Qt.PointingHandCursor))
-        help_b.setStyleSheet(icon_btn_css)
         help_b.clicked.connect(lambda: self.show_info(
             "Как пользоваться программой",
             "1. Нажмите «Автонастройка» на главном экране — программа сама подберёт параметры под ваш ПК.\n\n"
@@ -8552,17 +8750,13 @@ class LutyOptimizerApp(QMainWindow):
         ))
         hdr.addWidget(help_b)
 
-        min_b = QPushButton("—")
-        min_b.setFixedSize(32, 32)
-        min_b.setCursor(QCursor(Qt.PointingHandCursor))
-        min_b.setStyleSheet(icon_btn_css)
+        min_b = GlassCircleControlButton("circle_min")
+        min_b.setFixedSize(ctrl_sz, ctrl_sz)
         min_b.clicked.connect(self.showMinimized)
         hdr.addWidget(min_b)
 
-        cls_b = QPushButton("✕")
-        cls_b.setFixedSize(32, 32)
-        cls_b.setCursor(QCursor(Qt.PointingHandCursor))
-        cls_b.setStyleSheet(f"QPushButton {{ background-color: {BG_CARD}; color: {TEXT_MAIN}; border: none; border-radius: 16px; font-weight: 700; }} QPushButton:hover {{ background-color: {ACCENT_RED}; color: #141416; }}")
+        cls_b = GlassCircleControlButton("circle_close")
+        cls_b.setFixedSize(ctrl_sz, ctrl_sz)
         cls_b.clicked.connect(self.close)
         hdr.addWidget(cls_b)
         right_col.addLayout(hdr)
@@ -10741,7 +10935,8 @@ class LutyOptimizerApp(QMainWindow):
         self._mod_update_prompted.add(sig_key)
 
         names_str = "\n• ".join(lbl for _, lbl in outdated)
-        if not self.isVisible():
+        any_visible = self.isVisible() or (self.launcher_win is not None and self.launcher_win.isVisible())
+        if not any_visible:
             if self.tray_icon and self.tray_icon.isVisible():
                 self.tray_icon.showMessage(
                     "Доступны обновления модов",
@@ -10756,7 +10951,7 @@ class LutyOptimizerApp(QMainWindow):
             return
 
         dlg = CleanDialog(
-            self,
+            self._active_modal_parent(),
             "Доступны обновления модов",
             f"Найдены более свежие версии установленных модов:\n\n• {names_str}\n\nОбновить сейчас? (Включите «Обновлять моды в фоне» во вкладке Система, чтобы обновлять автоматически.)",
             ok_text="Обновить сейчас",
@@ -10764,13 +10959,15 @@ class LutyOptimizerApp(QMainWindow):
         )
         if dlg.exec() == QDialog.Accepted:
             self._run_bg_mod_updates(outdated)
+
     def _prompt_app_update(self, upd, force=False):
         ver = str(upd.get("version") or "").strip()
+        any_visible = self.isVisible() or (self.launcher_win is not None and self.launcher_win.isVisible())
         if not force:
             if getattr(self, "_app_update_prompted", "") == ver:
                 return
             self._app_update_prompted = ver
-            if not self.isVisible():
+            if not any_visible:
                 if self.tray_icon and self.tray_icon.isVisible():
                     self.tray_icon.showMessage(
                         "Доступно обновление HATElove_optimizator",
@@ -10942,7 +11139,7 @@ class LutyOptimizerApp(QMainWindow):
             return
         self._last_resp_scale = scale
 
-        rail_w = max(152, int(round(202 * scale)))
+        rail_w = max(168, int(round(202 * scale)))
         self.rail.setFixedWidth(rail_w)
         if hasattr(self, "root_lay"):
             m = max(8, int(round(14 * scale)))
@@ -10950,7 +11147,7 @@ class LutyOptimizerApp(QMainWindow):
             self.root_lay.setContentsMargins(m, m, mr, m)
             self.root_lay.setSpacing(max(8, int(round(18 * scale))))
         if hasattr(self, "r_lay"):
-            rm = max(8, int(round(14 * scale)))
+            rm = max(6, int(round(14 * scale)))
             rt = max(10, int(round(22 * scale)))
             self.r_lay.setContentsMargins(rm, rt, rm, rm)
             self.r_lay.setSpacing(max(4, int(round(6 * scale))))
@@ -10958,8 +11155,14 @@ class LutyOptimizerApp(QMainWindow):
                 self.server_banner.set_scale(scale, rail_w - 2 * rm)
 
         nav_h = max(32, int(round(40 * scale)))
+        nav_pad = max(6, int(round(14 * scale)))
+        nav_sp = max(6, int(round(12 * scale)))
         for btn in self.nav_buttons.values():
             btn.setFixedHeight(nav_h)
+            bl = btn.layout()
+            if bl is not None:
+                bl.setContentsMargins(nav_pad, 0, nav_pad, 0)
+                bl.setSpacing(nav_sp)
 
         for w, base_pt in getattr(self, "_base_fonts", []):
             try:
@@ -10975,6 +11178,14 @@ class LutyOptimizerApp(QMainWindow):
             orig_pix = getattr(self, "_mascot_orig_pix", None)
             if orig_pix is not None and not orig_pix.isNull():
                 self.mascot_lbl.setPixmap(orig_pix.scaled(ms, ms, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+        sw_scale = min(1.0, self.width() / 1160.0)
+        for sw in self.findChildren(MatteSwitch):
+            sw.set_scale(sw_scale)
+        ctrl_sz = max(24, int(self.height() * 0.052))
+        for btn in self.findChildren(GlassCircleControlButton):
+            btn.setFixedSize(ctrl_sz, ctrl_sz)
+
         self.refresh_mod_buttons()
         self._position_size_grip()
 
@@ -11086,6 +11297,29 @@ class LutyOptimizerApp(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+
+        # Жёстко держим соотношение сторон 16:9 при ручном ресайзе
+        if not getattr(self, "_aspect_resizing", False):
+            w, h = self.width(), self.height()
+            old = event.oldSize()
+            dw = abs(w - old.width()) if old.isValid() else 1
+            dh = abs(h - old.height()) if old.isValid() else 0
+
+            if dw >= dh:
+                target_w = max(self.minimumWidth(), w)
+                target_h = max(self.minimumHeight(), int(round(target_w * 9.0 / 16.0)))
+            else:
+                target_h = max(self.minimumHeight(), h)
+                target_w = max(self.minimumWidth(), int(round(target_h * 16.0 / 9.0)))
+
+            if abs(w - target_w) > 1 or abs(h - target_h) > 1:
+                self._aspect_resizing = True
+                try:
+                    self.resize(target_w, target_h)
+                finally:
+                    self._aspect_resizing = False
+                return
+
         self._position_size_grip()
         if getattr(self, "_resize_timer", None) is not None:
             self._resize_timer.start(60)
@@ -11112,8 +11346,23 @@ class LutyOptimizerApp(QMainWindow):
         apply_dark_acrylic_blur(int(self.winId()))
         if not getattr(self, "_centered_once", False):
             self._centered_once = True
-            QTimer.singleShot(0, self._apply_adaptive_geometry)
+            QTimer.singleShot(0, self._apply_responsive_scale)
             QTimer.singleShot(350, self._maybe_prompt_desktop_shortcut)
+
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+        self.setWindowOpacity(0.0)
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_anim.setDuration(380)
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_anim.start()
+
+    def hideEvent(self, event):
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+        super().hideEvent(event)
 
     def _setup_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
