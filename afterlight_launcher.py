@@ -72,13 +72,13 @@ LAYER_META = [
 ]
 
 IMAGE_LAYER_FILES = {
-    "bg":        "project_zomboid_background_layer.png",
-    "radar":     "01_hud_radar_rings.png",
-    "character": "project_zomboid_character_layer.png",
-    "frame":     "02_hud_frame_and_guide_lines.png",
-    "hazard":    "03_hud_hazard_stripes.png",
-    "reticles":  "04_hud_reticles_and_markers.png",
-    "dust":      "05_hud_dust_and_scratches.png",
+    "bg":        "bg.png",
+    "radar":     "hud_radar.png",
+    "character": "character.png",
+    "frame":     "hud_frame.png",
+    "hazard":    "hud_hazard.png",
+    "reticles":  "hud_reticles.png",
+    "dust":      "hud_dust.png",
 }
 
 
@@ -1137,9 +1137,9 @@ class AfterlightLauncherWindow(QWidget):
             key: self._load_pix(fname)
             for key, fname in IMAGE_LAYER_FILES.items()
         }
-        self.logo_pix = self._load_pix("Неоновый-постапокалиптический-брендинг-AFTERLIGHT")
-        self.play_pix = self._load_pix("кнопка.png")
-        self.profile_pix = self._load_pix("BUTTON_CONFIGURE_PROFILE_METAL.png")
+        self.logo_pix = self._load_pix("logo.png")
+        self.play_pix = self._load_pix("btn_play.png")
+        self.profile_pix = self._load_pix("btn_profile.png")
 
     def _get_transformed_layer_pix(self, key, flip_x, flip_y):
         orig = self.layer_pixmaps.get(key)
