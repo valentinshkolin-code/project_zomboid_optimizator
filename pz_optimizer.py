@@ -74,7 +74,7 @@ from PySide6.QtWidgets import (
 
 # ===================== CONSTANTS & PATHS =====================
 
-APP_VERSION = "0.1"
+APP_VERSION = "0.3"
 APP_GITHUB_REPO = "valentinshkolin-code/project_zomboid_optimizator"
 APP_GITHUB_ASSET_NAME = "HATElove_optimizator.exe"
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
@@ -2570,8 +2570,21 @@ def find_steam_exe():
     return ""
 
 
-def ensure_steam_running(stage_cb=None, timeout_sec=35):
-    """Если Steam не запущен — запускает его в тихом режиме и ждёт инициализации."""
+def is_steam_logged_in():
+    """Проверяет, что Steam не просто запущен, а уже авторизован в аккаунт (готов к SteamAPI_Init)."""
+    if not is_process_running({"steam.exe"}):
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as k:
+            pid, _ = winreg.QueryValueEx(k, "pid")
+            active_user, _ = winreg.QueryValueEx(k, "ActiveUser")
+            return int(pid) > 0 and int(active_user) > 0
+    except Exception:
+        return False
+
+
+def ensure_steam_running(stage_cb=None, timeout_sec=60):
+    """Если Steam не запущен или ещё не залогинился — запускает его и ждёт готовности Steam API."""
     def _emit(txt):
         if callable(stage_cb):
             try:
@@ -2579,35 +2592,30 @@ def ensure_steam_running(stage_cb=None, timeout_sec=35):
             except Exception:
                 pass
 
-    if is_process_running({"steam.exe"}):
-        return True, "Steam уже запущен."
+    if is_steam_logged_in():
+        return True, "Steam уже запущен и авторизован."
 
-    steam_exe = find_steam_exe()
-    if not steam_exe:
-        return False, "Не удалось автоматически найти steam.exe. Запустите Steam вручную и повторите вход."
+    if not is_process_running({"steam.exe"}):
+        steam_exe = find_steam_exe()
+        if not steam_exe:
+            return False, "Не удалось автоматически найти steam.exe. Запустите Steam вручную и повторите вход."
 
-    _emit("Запуск клиента Steam...")
-    try:
-        subprocess.Popen([steam_exe, "-silent"], cwd=os.path.dirname(steam_exe))
-    except Exception as e:
-        return False, f"Не удалось запустить Steam ({e}). Запустите клиент вручную."
+        _emit("Запуск клиента Steam...")
+        try:
+            subprocess.Popen([steam_exe, "-silent"], cwd=os.path.dirname(steam_exe))
+        except Exception as e:
+            return False, f"Не удалось запустить Steam ({e}). Запустите клиент вручную."
 
     deadline = time.time() + timeout_sec
-    steam_seen_at = None
+    _emit("Ожидание входа в аккаунт Steam...")
     while time.time() < deadline:
-        if is_process_running({"steam.exe"}):
-            if steam_seen_at is None:
-                steam_seen_at = time.time()
-                _emit("Steam запущен, ожидание авторизации и сервисов...")
-            if is_process_running({"steamwebhelper.exe"}) and (time.time() - steam_seen_at) >= 3.0:
-                return True, "Steam запущен и готов."
-            if (time.time() - steam_seen_at) >= 6.0:
-                return True, "Steam запущен."
+        if is_steam_logged_in():
+            # Короткая пауза, чтобы IPC-сервисы Steam точно поднялись после авторизации
+            time.sleep(1.5)
+            return True, "Steam запущен и готов."
         time.sleep(0.5)
 
-    if is_process_running({"steam.exe"}):
-        return True, "Steam запущен."
-    return False, "Steam не успел запуститься за отведённое время. Дождитесь входа в аккаунт Steam и нажмите «Играть» снова."
+    return False, "Steam не успел авторизоваться за 60 сек. Войдите в аккаунт Steam и нажмите «Играть» снова."
 
 
 def query_a2s_info(ip, port, timeout=2.0):
@@ -8511,7 +8519,7 @@ class LutyOptimizerApp(QMainWindow):
                 if not ok_pzo:
                     self.show_info("Ошибка установки PZ_Optimization", msg_pzo)
 
-        if not is_process_running({"steam.exe"}):
+        if not is_steam_logged_in():
             ok_steam, steam_msg = self.run_with_loader(
                 "Запуск Steam",
                 "Steam не запущен — пробуем запустить автоматически...",
