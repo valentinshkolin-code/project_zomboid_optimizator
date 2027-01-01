@@ -69,15 +69,39 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDialog, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QLabel, QPushButton, QLineEdit, QFrame, QStackedWidget,
     QScrollArea, QPlainTextEdit, QFileDialog, QGraphicsDropShadowEffect, QGraphicsBlurEffect, QSizePolicy,
-    QSizeGrip, QProgressBar, QSystemTrayIcon, QMenu, QComboBox
+    QSizeGrip, QProgressBar, QSystemTrayIcon, QMenu, QComboBox, QTextBrowser
 )
 
 # ===================== CONSTANTS & PATHS =====================
 
-APP_VERSION = "0.3"
+APP_VERSION = "0.3.6"
 APP_GITHUB_REPO = "valentinshkolin-code/project_zomboid_optimizator"
 APP_GITHUB_ASSET_NAME = "HATElove_optimizator.exe"
-APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+IS_COMPILED = bool(getattr(sys, "frozen", False) or "__compiled__" in globals())
+
+
+def get_app_exe_path():
+    if getattr(sys, "frozen", False):
+        return os.path.abspath(sys.executable)
+    if "__compiled__" in globals():
+        raw = sys.argv[0]
+        if not os.path.isfile(raw):
+            resolved = shutil.which(raw)
+            if resolved:
+                raw = resolved
+        return os.path.abspath(raw)
+    return os.path.abspath(__file__)
+
+
+APP_DIR = os.path.dirname(get_app_exe_path())
+
+if IS_COMPILED:
+    _old_upd_exe = get_app_exe_path() + ".old"
+    if os.path.isfile(_old_upd_exe):
+        try:
+            os.remove(_old_upd_exe)
+        except Exception:
+            pass
 SINGLE_INSTANCE_MUTEX_NAME = "Local\\HATElove_Optimizator_GUI_SingleInstance_v1"
 SINGLE_INSTANCE_IPC_PATH = os.path.join(tempfile.gettempdir(), "hatelove_optimizator_ipc.json")
 _SINGLE_INSTANCE_MUTEX = None
@@ -137,6 +161,11 @@ PERF_LOG_PATH = os.path.join(APP_DIR, "perf_log.csv")
 ZOMBOID_USER_DIR = os.path.join(os.path.expanduser("~"), "Zomboid")
 OPTIONS_PATH = os.path.join(ZOMBOID_USER_DIR, "options.ini")
 CONSOLE_LOG_PATH = os.path.join(ZOMBOID_USER_DIR, "console.txt")
+HATELOVE_AGENT_ARG = "-javaagent:hatelove/hatelove-agent.jar"
+HATELOVE_AGENT_ASSET = "hatelove-agent.jar"
+HATELOVE_AGENT_LOG_PATH = os.path.join(ZOMBOID_USER_DIR, "hatelove_agent.log")
+HATELOVE_TELEMETRY_PATH = os.path.join(tempfile.gettempdir(), "hatelove_vram_telemetry.json")
+HATELOVE_CRASH_STATE_PATH = os.path.join(APP_DIR, "agent_crash_guard.json")
 
 HIGH_PERF_GUID = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 ULTIMATE_BASE_GUID = "e9a42b02-d5df-448d-aa00-03f14749eb61"
@@ -145,7 +174,8 @@ CREATE_NO_WINDOW = 0x08000000
 THROTTLE_TARGETS = {
     "opera.exe", "chrome.exe", "msedge.exe", "firefox.exe",
     "browser.exe", "brave.exe", "vivaldi.exe", "yandex.exe",
-    "steamwebhelper.exe", "epicgameslauncher.exe", "battlenet.exe"
+    "epicgameslauncher.exe", "battlenet.exe",
+    "onedrive.exe", "dropbox.exe"
 }
 PROTECTED_PROCS = {
     "projectzomboid64.exe", "obs64.exe", "obs32.exe", "discord.exe",
@@ -246,6 +276,21 @@ DEFAULT_CONFIG = {
     "afterlight_active_account": "",
     "launcher_priority": False,
     "autostart_launcher": False,
+    "hatelove_agent_enabled": True,
+    "hatelove_vram_steady": True,
+    "hatelove_gl_state_shadow": False,
+    "hatelove_gl_uniform_shadow": False,
+    "hatelove_gl_error_filter": True,
+    "hatelove_auto_tex_compress": "auto",
+    "hatelove_tex_downscale": "auto",
+    "hatelove_tex_disk_cache": True,
+    "hatelove_direct_ram_guard": True,
+    "hatelove_async_console": True,
+    "hatelove_thread_sculpt": True,
+    "hatelove_font_cache": True,
+    "hatelove_fmod_voice_cap": True,
+    "hatelove_vram_telemetry": True,
+    "hatelove_safe_mode": False,
 }
 
 MODE_LABELS = {
@@ -289,10 +334,10 @@ def check_install_path_issue(force_demo=False):
             "path": r"C:\Users\Player\AppData\Local\Temp\Rar$EXa0.123\HATElove_optimizator.exe",
         }
 
-    if not getattr(sys, "frozen", False):
+    if not IS_COMPILED:
         return None
 
-    exe_path = os.path.abspath(sys.executable)
+    exe_path = get_app_exe_path()
     exe_dir = os.path.normpath(os.path.dirname(exe_path))
     low = exe_dir.lower()
 
@@ -393,7 +438,7 @@ def relocate_optimizer_to(target_dir):
 
     try:
         os.makedirs(target_dir, exist_ok=True)
-        src_exe = os.path.abspath(sys.executable) if getattr(sys, "frozen", False) else os.path.abspath(__file__)
+        src_exe = get_app_exe_path()
         dst_exe = os.path.join(target_dir, os.path.basename(src_exe))
         if os.path.normcase(src_exe) != os.path.normcase(dst_exe):
             shutil.copy2(src_exe, dst_exe)
@@ -402,7 +447,7 @@ def relocate_optimizer_to(target_dir):
             if not os.path.exists(dst_cfg):
                 shutil.copy2(CONFIG_PATH, dst_cfg)
         release_single_instance_lock()
-        if getattr(sys, "frozen", False):
+        if IS_COMPILED:
             subprocess.Popen([dst_exe], cwd=target_dir)
         else:
             subprocess.Popen([sys.executable, dst_exe], cwd=target_dir)
@@ -412,7 +457,9 @@ def relocate_optimizer_to(target_dir):
 
 
 def get_resource_path(filename):
-    for base in (getattr(sys, "_MEIPASS", APP_DIR), APP_DIR):
+    for base in (getattr(sys, "_MEIPASS", None), os.path.dirname(os.path.abspath(__file__)), APP_DIR):
+        if not base:
+            continue
         p = os.path.join(base, filename)
         if os.path.exists(p):
             return p
@@ -475,8 +522,8 @@ def check_app_github_update(timeout=6):
 
 
 def download_and_apply_app_update(download_url, stage_cb=None):
-    """Скачивает новый .exe и подменяет текущий через самоудаляющийся .bat после выхода."""
-    if not getattr(sys, "frozen", False):
+    """Скачивает новый .exe и безопасно подменяет текущий переименованием в .old без .bat и cmd.exe."""
+    if not IS_COMPILED:
         return False, "Самообновление работает только в собранном .exe."
     if not download_url:
         return False, "В релизе не найден .exe файл для скачивания."
@@ -488,9 +535,9 @@ def download_and_apply_app_update(download_url, stage_cb=None):
             except Exception:
                 pass
 
-    cur_exe = os.path.abspath(sys.executable)
+    cur_exe = get_app_exe_path()
+    old_exe = cur_exe + ".old"
     new_exe = os.path.join(APP_DIR, "HATElove_optimizator_update.exe")
-    bat_path = os.path.join(tempfile.gettempdir(), f"hatelove_upd_{os.getpid()}.bat")
 
     try:
         _emit("Скачивание обновления HATElove_optimizator с GitHub...")
@@ -498,6 +545,7 @@ def download_and_apply_app_update(download_url, stage_cb=None):
         with urllib.request.urlopen(req, timeout=45) as r_in, open(new_exe, "wb") as f_out:
             total = int(r_in.headers.get("Content-Length") or 0)
             done = 0
+            last_pct = -1
             while True:
                 chunk = r_in.read(65536)
                 if not chunk:
@@ -506,33 +554,32 @@ def download_and_apply_app_update(download_url, stage_cb=None):
                 done += len(chunk)
                 if total > 0:
                     pct = min(100, int(done * 100 / total))
-                    _emit(f"Скачивание обновления ({pct}%)...")
+                    if pct != last_pct:
+                        last_pct = pct
+                        _emit(f"Скачивание обновления HATElove_optimizator с GitHub ({pct}%)...")
 
-        if os.path.getsize(new_exe) < 1024 * 512:
+        if (total > 0 and done != total) or os.path.getsize(new_exe) < 1024 * 512:
             os.remove(new_exe)
-            return False, "Скачанный файл повреждён или неполный."
+            return False, "Скачивание прервалось — файл неполный. Повторите попытку."
 
-        bat_body = (
-            "@echo off\r\n"
-            "chcp 65001 >nul\r\n"
-            "set \"_MEIPASS2=\"\r\n"
-            "set \"PYINSTALLER_RESET_ENVIRONMENT=1\"\r\n"
-            f"set \"PID={os.getpid()}\"\r\n"
-            ":wait\r\n"
-            "tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul\r\n"
-            "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n"
-            "timeout /t 1 /nobreak >nul\r\n"
-            f"move /y \"{new_exe}\" \"{cur_exe}\" >nul\r\n"
-            f"start \"\" \"{cur_exe}\"\r\n"
-            "del \"%~f0\"\r\n"
-        )
-        with open(bat_path, "wb") as bf:
-            bf.write(bat_body.encode("utf-8"))
+        if os.path.exists(old_exe):
+            try:
+                os.remove(old_exe)
+            except Exception:
+                pass
 
+        os.rename(cur_exe, old_exe)
+        try:
+            os.rename(new_exe, cur_exe)
+        except Exception:
+            os.rename(old_exe, cur_exe)
+            raise
+
+        release_single_instance_lock()
         clean_env = os.environ.copy()
         clean_env.pop("_MEIPASS2", None)
         clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-        subprocess.Popen(["cmd.exe", "/c", bat_path], env=clean_env, creationflags=CREATE_NO_WINDOW)
+        subprocess.Popen([cur_exe], cwd=APP_DIR, env=clean_env)
         return True, "Обновление загружено — перезапуск оптимизатора..."
     except Exception as e:
         if os.path.exists(new_exe):
@@ -733,7 +780,7 @@ def get_all_monitors_hz():
 def get_gpu_vram_gb():
     max_bytes = 0
     try:
-        base_key = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        base_key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key) as root:
             for i in range(16):
                 try:
@@ -797,13 +844,24 @@ def detect_system_specs():
     gpu_vendor = "igpu"
     gpu_tier = "low"
     try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name -join ' | '"],
-            capture_output=True, text=True, timeout=5, creationflags=CREATE_NO_WINDOW
-        )
-        out = res.stdout.strip()
-        if out:
-            gpus = [g.strip() for g in out.split("|") if g.strip()]
+        gpus = []
+        base_key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key) as root:
+            for i in range(16):
+                try:
+                    sub = winreg.EnumKey(root, i)
+                    if not sub.isdigit():
+                        continue
+                    with winreg.OpenKey(root, sub) as k:
+                        val, _ = winreg.QueryValueEx(k, "DriverDesc")
+                        name = str(val).strip()
+                        if name and name not in gpus:
+                            gpus.append(name)
+                except OSError:
+                    continue
+        if len(gpus) > 1:
+            gpus = [g for g in gpus if "BASIC DISPLAY" not in g.upper() and "PARSEC" not in g.upper()] or gpus
+        if gpus:
             discrete = [
                 g for g in gpus
                 if any(x in g.upper() for x in ("NVIDIA", "RTX", "GTX", "RADEON RX", "RX ", "RADEON PRO", "ARC "))
@@ -866,6 +924,31 @@ def detect_system_specs():
         "cpu_tier": cpu_tier, "gpu_tier": gpu_tier, "vram_gb": vram_gb, "tier": tier,
     }
 
+_JAVA_MAJOR_CACHE = {}
+
+def get_pz_java_major(pz_dir):
+    """Определяет мажорную версию jre64\\bin\\java.exe (17, 21, 25...) с кэшированием."""
+    key = os.path.normcase(os.path.normpath(pz_dir or ""))
+    if key in _JAVA_MAJOR_CACHE:
+        return _JAVA_MAJOR_CACHE[key]
+    java_exe = os.path.join(pz_dir, "jre64", "bin", "java.exe") if pz_dir else ""
+    major = 17
+    if java_exe and os.path.isfile(java_exe):
+        try:
+            res = subprocess.run(
+                [java_exe, "-version"],
+                capture_output=True, text=True, timeout=5, creationflags=CREATE_NO_WINDOW
+            )
+            out = (res.stderr or "") + "\n" + (res.stdout or "")
+            m = re.search(r'version\s+"(\d+)(?:\.(\d+))?', out)
+            if m:
+                v1 = int(m.group(1))
+                major = int(m.group(2)) if (v1 == 1 and m.group(2)) else v1
+        except Exception:
+            pass
+    _JAVA_MAJOR_CACHE[key] = major
+    return major
+
 def build_preset_config(mode, base_cfg, specs=None):
     """Единая матрица настроек для карточек пресетов и автонастройки с учётом слабого звена и серверных сборок."""
     cfg = base_cfg.copy()
@@ -901,8 +984,7 @@ def build_preset_config(mode, base_cfg, specs=None):
     cfg["pzopt_fsr1"] = bool(low_gpu)
     cfg["ultra_stability"] = is_4t
     cfg["chunk_grid"] = "auto"
-    cfg["chunk_follow_view"] = True
-    cfg["gc"] = "ZGC" if (ram >= 20 and cpu_tier == "high" and not is_4t) else "G1GC"
+    cfg["gc"] = "G1GC"
     cfg["gc_pause"] = "20" if weak_pc else str(cfg.get("gc_pause", "10"))
     cfg["disable_perf_shm"] = True
     cfg["limit_gc_threads"] = True
@@ -921,7 +1003,7 @@ def build_preset_config(mode, base_cfg, specs=None):
     cfg["high_res_items"] = bool(has_dgpu and gpu_tier != "low" and ram >= 12 and (vram == 0 or vram >= 6))
     cfg["disable_lightning"] = True
     cfg["ui_offscreen"] = True
-    cfg["gl_threaded"] = (has_dgpu and gpu_vendor == "nvidia")
+    cfg["gl_threaded"] = False
 
     if weak_pc:
         cfg["fps_cap"] = "60"
@@ -1021,6 +1103,20 @@ def compute_optimal_config(specs, base_cfg, style="max_fps"):
     cfg["throttle_browsers"] = True
     cfg["trim_bg_ram"] = True
     cfg["periodic_ram_trim"] = True
+
+    pzopt_on = is_pzopt_present(cfg.get("pz_dir", ""))
+    cfg["hatelove_agent_enabled"] = True
+    cfg["hatelove_vram_steady"] = not pzopt_on
+    cfg["hatelove_gl_state_shadow"] = not pzopt_on
+    cfg["hatelove_gl_uniform_shadow"] = not pzopt_on
+    cfg["hatelove_gl_error_filter"] = not pzopt_on
+    cfg["hatelove_direct_ram_guard"] = True
+    cfg["hatelove_async_console"] = True
+    cfg["hatelove_thread_sculpt"] = not pzopt_on
+    cfg["hatelove_font_cache"] = True
+    cfg["hatelove_fmod_voice_cap"] = True
+    cfg["hatelove_vram_telemetry"] = True
+    cfg["hatelove_safe_mode"] = False
     return cfg
 
 # ===================== CORE ENGINE =====================
@@ -1067,10 +1163,27 @@ def sync_cfg_from_game_options(cfg):
     except Exception:
         return False
 
+    pzo_game_fps = 0
+    fc_pzo = os.path.join(ZOMBOID_USER_DIR, "pzopt", "framecap.ini")
+    if os.path.isfile(fc_pzo):
+        try:
+            with open(fc_pzo, "r", encoding="utf-8", errors="ignore") as f:
+                for ln in f:
+                    if ln.strip().startswith("gameFps="):
+                        val = ln.split("=", 1)[1].strip()
+                        if val.isdigit():
+                            pzo_game_fps = int(val)
+        except Exception:
+            pass
+
     if raw.get("uncappedFPS", "").lower() == "true":
         cfg["fps_cap"] = "uncapped"
-    elif raw.get("frameRate", "") in ("60", "75", "90", "120", "144", "240"):
-        cfg["fps_cap"] = raw["frameRate"]
+    elif pzo_game_fps > 244:
+        cfg["fps_cap"] = "240"
+    elif raw.get("frameRate", "").isdigit():
+        fr_val = int(raw["frameRate"])
+        valid_caps = (60, 75, 90, 120, 144, 240)
+        cfg["fps_cap"] = str(min(valid_caps, key=lambda c: abs(c - fr_val)))
     cfg["menu_fps"] = cfg.get("fps_cap", "90")
 
     if "vsync" in raw:
@@ -1096,12 +1209,15 @@ def sync_cfg_from_game_options(cfg):
         cfg["disable_wind"] = (raw["doWindSpriteEffects"].lower() == "false")
     if "renderPrecipitation" in raw:
         cfg["disable_rain_all"] = (raw["renderPrecipitation"] == "3")
+    if "renderPrecipIndoors" in raw:
+        cfg["no_precip_indoors"] = (raw["renderPrecipIndoors"].lower() == "false")
     if "disableLightningDuringStorms" in raw:
         cfg["disable_lightning"] = (raw["disableLightningDuringStorms"].lower() == "true")
     if "panCameraWhileDriving" in raw:
         cfg["disable_camera_pan"] = (raw["panCameraWhileDriving"].lower() == "false")
     if raw.get("lightFPS", "").isdigit():
-        cfg["smooth_light"] = (int(raw["lightFPS"]) >= 25)
+        light_thr = 20 if cfg.get("deep_cpu_opt", True) else 25
+        cfg["smooth_light"] = (int(raw["lightFPS"]) >= light_thr)
     if "meleeOutline" in raw:
         cfg["melee_outline"] = (raw["meleeOutline"].lower() == "true")
     if "3DGroundItem" in raw:
@@ -1125,14 +1241,23 @@ def sync_cfg_from_game_options(cfg):
         else:
             cfg["ui_size"] = "keep"
 
-    if "zoomLevels1x" in raw:
+    if "zoomLevels2x" in raw or "zoomLevels1x" in raw:
+        z_raw = raw.get("zoomLevels2x") or raw.get("zoomLevels1x") or ""
         try:
-            nums = [int(x) for x in raw["zoomLevels1x"].split(";") if x.strip().isdigit()]
-            if nums:
-                top_z = str(max(nums))
-                if top_z in ("75", "100", "125", "150", "175", "200", "250"):
-                    cfg["max_zoom"] = top_z
-                    cfg["limit_max_zoom"] = (top_z != "250")
+            nums = [int(x) for x in z_raw.split(";") if x.strip().isdigit()]
+            if not nums:
+                top_z = "100"
+            else:
+                max_z = max(nums)
+                if max_z <= 50:
+                    top_z = "75"
+                elif max_z <= 100:
+                    top_z = "100"
+                else:
+                    valid_out = (125, 150, 175, 200, 250)
+                    top_z = str(min(valid_out, key=lambda s: abs(s - max_z)))
+            cfg["max_zoom"] = top_z
+            cfg["limit_max_zoom"] = (top_z != "250")
         except Exception:
             pass
     return True
@@ -1212,13 +1337,19 @@ def set_power_guid(guid):
             pass
 
 
-def enforce_dedicated_gpu(pz_dir):
+def enforce_dedicated_gpu(pz_dir, enable=True):
     exe_path = os.path.normpath(os.path.join(pz_dir, "ProjectZomboid64.exe"))
     if not os.path.exists(exe_path):
         return False
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences") as key:
-            winreg.SetValueEx(key, exe_path, 0, winreg.REG_SZ, "GpuPreference=2;")
+            if enable:
+                winreg.SetValueEx(key, exe_path, 0, winreg.REG_SZ, "GpuPreference=2;")
+            else:
+                try:
+                    winreg.DeleteValue(key, exe_path)
+                except FileNotFoundError:
+                    pass
         return True
     except Exception:
         return False
@@ -1341,7 +1472,7 @@ def _nv_unicode_buf(text):
     return buf
 
 
-def apply_nvidia_opengl_profile(pz_dir="", enable=True, vsync=False):
+def apply_nvidia_opengl_profile(pz_dir="", enable=True, vsync=False, gl_threaded=None):
     """Настраивает профиль ProjectZomboid64.exe в драйвере NVIDIA через nvapi64.dll (OpenGL → DXGI Swapchain)."""
     with _NVAPI_LOCK:
         try:
@@ -1418,12 +1549,22 @@ def apply_nvidia_opengl_profile(pz_dir="", enable=True, vsync=False):
                 _set_dword(0x1057EB71, 1)  # PREFERRED_PSTATE = Prefer Maximum Performance
                 _set_dword(0x64B54170, 1)  # PREFERRED_REFRESH_RATE = Highest Available
                 _set_dword(0x00A879CF, 0x60925292 if vsync else 0x08416747)  # VSYNC = App / Force Off
+                _set_dword(0x007BA09E, 1)  # PRERENDERLIMIT = 1 (минимум инпут-лага)
+                _set_dword(0x00198FFF, 1)  # PS_SHADERDISKCACHE = Enable
+                _set_dword(0x00AC8497, 0x2800)  # PS_SHADERDISKCACHE_MAX_SIZE = 10 GB
             else:
                 _set_dword(0x20D690F8, 0)  # OGL_CPL_PREFER_DXPRESENT = Auto
+                _set_dword(0x007BA09E, 0)  # PRERENDERLIMIT = App controlled
+
+            if gl_threaded is None:
+                _set_dword(0x20C1221E, 0)  # OGL_THREAD_CONTROL = Auto
+            else:
+                _set_dword(0x20C1221E, 1 if gl_threaded else 2)  # 1 = Enable, 2 = Disable
 
             if drs_save(sess) != 0:
                 return False, "Не удалось сохранить профиль NVIDIA"
-            return True, ("DXGI Swapchain + Макс. производительность + Макс. Гц" if enable else "OpenGL DXGI сброшен на Авто")
+            mt_lbl = "" if gl_threaded is None else (" + OpenGL MT ВКЛ" if gl_threaded else " + OpenGL MT ВЫКЛ")
+            return True, (("DXGI Swapchain + Макс. Гц + PreRender=1 + Кэш шейдеров 10ГБ" if enable else "OpenGL DXGI сброшен на Авто") + mt_lbl)
         except Exception as e:
             return False, f"NVAPI ошибка: {e}"
         finally:
@@ -1459,22 +1600,17 @@ class SHELLEXECUTEINFOW(ctypes.Structure):
     ]
 
 
-def run_elevated_ps(ps_script, hwnd=None):
-    """Запускает PowerShell от имени администратора через ShellExecuteExW (гарантированный UAC) и ждёт завершения."""
-    tmp_path = None
+def run_elevated_cmd(exe_file, params, hwnd=None):
+    """Запускает системную утилиту от имени администратора через ShellExecuteExW (UAC) и ждёт завершения."""
     try:
-        fd, tmp_path = tempfile.mkstemp(prefix="hatelove_uac_", suffix=".ps1")
-        with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
-            f.write(ps_script + "\n")
-
         sei = SHELLEXECUTEINFOW()
         sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
         sei.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
         sei.hwnd = wintypes.HWND(hwnd) if hwnd else None
         sei.lpVerb = "runas"
-        sei.lpFile = "powershell.exe"
-        sei.lpParameters = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{tmp_path}"'
-        sei.nShow = 1  # SW_SHOWNORMAL — обязательно для корректного показа окна UAC
+        sei.lpFile = exe_file
+        sei.lpParameters = params
+        sei.nShow = 0  # SW_HIDE
 
         shell32 = ctypes.windll.shell32
         shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
@@ -1495,12 +1631,6 @@ def run_elevated_ps(ps_script, hwnd=None):
         return True, "Выполнено"
     except Exception as e:
         return False, f"Ошибка запуска UAC: {e}"
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
 
 
 def is_win11_global_timer_enabled():
@@ -1513,13 +1643,11 @@ def is_win11_global_timer_enabled():
 
 
 def enable_win11_global_timer(hwnd=None):
-    ps = (
-        "$ErrorActionPreference = 'Stop'\n"
-        "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' -Force | Out-Null\n"
-        "New-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' "
-        "-Name 'GlobalTimerResolutionRequests' -Value 1 -PropertyType DWord -Force | Out-Null\n"
+    ok, msg = run_elevated_cmd(
+        "reg.exe",
+        r'add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel" /v GlobalTimerResolutionRequests /t REG_DWORD /d 1 /f',
+        hwnd=hwnd,
     )
-    ok, msg = run_elevated_ps(ps, hwnd=hwnd)
     if ok and is_win11_global_timer_enabled():
         return True, "Подтверждено! Глобальный таймер Windows 11 включён (GlobalTimerResolutionRequests=1).\nПерезагрузите ПК один раз, чтобы таймер 1 мс начал работать внутри игры."
     if not ok:
@@ -1536,39 +1664,28 @@ def add_defender_exclusions(pz_dir, hwnd=None):
             paths.append(ws_path)
 
     valid_paths = [os.path.normpath(p) for p in paths if p and os.path.exists(p)]
-    exe_path = os.path.normpath(os.path.join(pz_dir, "ProjectZomboid64.exe")) if pz_dir else ""
-    has_exe = bool(exe_path and os.path.exists(exe_path))
-
-    if not valid_paths and not has_exe:
+    if not valid_paths:
         return False, "Папки игры не найдены. Сначала укажите путь к ProjectZomboid на главном экране."
 
-    lines = ["$ErrorActionPreference = 'Stop'"]
-    for p in valid_paths:
-        lines.append(f"Add-MpPreference -ExclusionPath '{p.replace(chr(39), chr(39)*2)}'")
-    if has_exe:
-        lines.append(f"Add-MpPreference -ExclusionProcess '{exe_path.replace(chr(39), chr(39)*2)}'")
-    if getattr(sys, "frozen", False):
-        self_exe = os.path.normpath(sys.executable)
-        lines.append(f"Add-MpPreference -ExclusionProcess '{self_exe.replace(chr(39), chr(39)*2)}'")
-
-    ok, msg = run_elevated_ps("\n".join(lines), hwnd=hwnd)
-    if not ok:
-        return False, msg
-
-    # Проверяем реальный список исключений Windows Defender
     try:
-        chk = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "(Get-MpPreference).ExclusionPath -join '|'"],
-            capture_output=True, text=True, timeout=6, creationflags=CREATE_NO_WINDOW
-        )
-        current_excl = [os.path.normpath(x.strip()).lower() for x in chk.stdout.split("|") if x.strip()]
-        verified = sum(1 for p in valid_paths if p.lower() in current_excl)
-        if verified > 0:
-            return True, f"Подтверждено! В исключения Windows Defender добавлено папок: {verified} из {len(valid_paths)} (плюс процесс игры)."
+        app = QApplication.instance()
+        if app:
+            app.clipboard().setText(valid_paths[0])
     except Exception:
         pass
 
-    return True, "Запрос прав администратора выполнен, правила отправлены в Windows Defender."
+    try:
+        os.startfile("windowsdefender://threatsettings")
+    except Exception:
+        pass
+
+    bullet_list = "\n".join(f"• {p}" for p in valid_paths)
+    return True, (
+        "Открыт раздел «Безопасность Windows → Параметры защиты от вирусов».\n\n"
+        "Пролистайте вниз до «Исключения → Добавление или удаление исключений» и добавьте папки:\n"
+        f"{bullet_list}\n\n"
+        f"Путь к папке игры уже скопирован в буфер обмена ({valid_paths[0]})."
+    )
 
 
 def clean_nvidia_glcache():
@@ -1670,11 +1787,385 @@ def install_valentin_shader(pz_dir):
     )
 
 
+
+# ===================== HATELOVE CLIENT AGENT & SMART AFFINITY =====================
+
+def get_hatelove_agent_path(pz_dir):
+    if not pz_dir:
+        return ""
+    return os.path.join(os.path.normpath(pz_dir), "hatelove", "hatelove-agent.jar")
+
+
+def is_hatelove_agent_present(pz_dir):
+    p = get_hatelove_agent_path(pz_dir)
+    try:
+        return bool(p and os.path.isfile(p) and os.path.getsize(p) >= 4096)
+    except Exception:
+        return False
+
+
+def find_local_hatelove_agent():
+    """Ищет локально собранный или лежащий рядом hatelove-agent.jar (fallback без GitHub)."""
+    candidates = [
+        os.path.join(APP_DIR, HATELOVE_AGENT_ASSET),
+        os.path.join(APP_DIR, "hatelove", HATELOVE_AGENT_ASSET),
+        get_resource_path(HATELOVE_AGENT_ASSET),
+        r"C:\hatelove-agent\hatelove-agent.jar",
+    ]
+    for p in candidates:
+        try:
+            if p and os.path.isfile(p) and os.path.getsize(p) >= 4096:
+                return os.path.normpath(p)
+        except Exception:
+            pass
+    return ""
+
+
+def _get_installed_hatelove_agent_meta(pz_dir):
+    meta = {"tag": "", "asset_updated": "", "source": ""}
+    if not pz_dir:
+        return meta
+    vp = os.path.join(pz_dir, "hatelove", "hatelove-agent-version.txt")
+    if os.path.isfile(vp):
+        try:
+            with open(vp, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        meta[k.strip()] = v.strip()
+        except Exception:
+            pass
+    return meta
+
+
+def install_or_update_hatelove_agent(pz_dir, stage_cb=None, timeout=15):
+    """Скачивает hatelove-agent.jar из GitHub Releases (или копирует локальный fallback) в <pz_dir>\\hatelove."""
+    def _emit(txt):
+        if callable(stage_cb):
+            try:
+                stage_cb(txt)
+            except Exception:
+                pass
+
+    if not pz_dir or not os.path.isdir(pz_dir):
+        return False, "Папка Project Zomboid не указана."
+
+    dest_dir = os.path.join(os.path.normpath(pz_dir), "hatelove")
+    dest_jar = os.path.join(dest_dir, HATELOVE_AGENT_ASSET)
+    meta = _get_installed_hatelove_agent_meta(pz_dir)
+    already = is_hatelove_agent_present(pz_dir)
+
+    repo = str(APP_GITHUB_REPO or "").strip().strip("/")
+    gh_url, gh_tag, gh_upd = "", "", ""
+    if repo:
+        try:
+            _emit("Проверка актуального hatelove-agent.jar на GitHub...")
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{repo}/releases?per_page=10",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"HATElove-Optimizator/{APP_VERSION}"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                releases = json.loads(resp.read().decode("utf-8"))
+            for rel in releases:
+                if rel.get("draft"):
+                    continue
+                tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
+                for asset in rel.get("assets", []):
+                    if str(asset.get("name") or "").lower() == HATELOVE_AGENT_ASSET.lower():
+                        gh_url = asset.get("browser_download_url") or ""
+                        gh_tag = tag
+                        gh_upd = str(asset.get("updated_at") or rel.get("published_at") or "").strip()
+                        break
+                if gh_url:
+                    break
+        except Exception:
+            gh_url = ""
+
+    if gh_url:
+        if already and gh_upd and meta.get("asset_updated") == gh_upd:
+            return True, f"актуальная версия ({gh_tag or 'GitHub'})"
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            tmp_jar = dest_jar + ".tmp"
+            _emit(f"Скачивание hatelove-agent.jar ({gh_tag or 'latest'})...")
+            dl_req = urllib.request.Request(gh_url, headers={"User-Agent": f"HATElove-Optimizator/{APP_VERSION}"})
+            with urllib.request.urlopen(dl_req, timeout=max(15, timeout)) as r_in, open(tmp_jar, "wb") as f_out:
+                total = int(r_in.headers.get("Content-Length") or 0)
+                done = 0
+                last_pct = -1
+                while True:
+                    chunk = r_in.read(65536)
+                    if not chunk:
+                        break
+                    f_out.write(chunk)
+                    done += len(chunk)
+                    if total > 0:
+                        pct = min(100, int(done * 100 / total))
+                        if pct != last_pct:
+                            last_pct = pct
+                            _emit(f"Скачивание hatelove-agent.jar ({gh_tag or 'latest'}) ({pct}%)...")
+            if os.path.getsize(tmp_jar) < 4096:
+                os.remove(tmp_jar)
+                raise RuntimeError("скачанный JAR слишком мал")
+            os.replace(tmp_jar, dest_jar)
+            with open(os.path.join(dest_dir, "hatelove-agent-version.txt"), "w", encoding="utf-8") as vf:
+                vf.write(f"source=GitHub\ntag={gh_tag}\nasset_updated={gh_upd}\n")
+            return True, f"установлен с GitHub ({gh_tag or 'latest'})"
+        except Exception as e:
+            if os.path.exists(dest_jar + ".tmp"):
+                try:
+                    os.remove(dest_jar + ".tmp")
+                except Exception:
+                    pass
+            if already:
+                return True, f"оставлена текущая версия (ошибка загрузки: {e})"
+
+    local_jar = find_local_hatelove_agent()
+    if local_jar:
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            need_copy = (not already) or (
+                os.path.normcase(local_jar) != os.path.normcase(dest_jar)
+                and (
+                    os.path.getsize(local_jar) != os.path.getsize(dest_jar)
+                    or int(os.path.getmtime(local_jar)) > int(os.path.getmtime(dest_jar)) + 2
+                )
+            )
+            if need_copy:
+                _emit("Копирование локальной сборки hatelove-agent.jar...")
+                shutil.copy2(local_jar, dest_jar)
+                with open(os.path.join(dest_dir, "hatelove-agent-version.txt"), "w", encoding="utf-8") as vf:
+                    vf.write(f"source=local\npath={local_jar}\n")
+                return True, "установлен из локальной сборки"
+            return True, "актуальная локальная версия"
+        except Exception as e:
+            if already:
+                return True, "установлен (уже в папке игры)"
+            return False, f"Ошибка копирования локального агента: {e}"
+
+    if already:
+        return True, "установлен (локально в папке игры)"
+    return False, "hatelove-agent.jar пока не опубликован в GitHub Releases и не найден локально"
+
+
+def remove_hatelove_agent(pz_dir, clear_cache=True):
+    """Удаляет hatelove-agent.jar, очищает аргументы из ProjectZomboid64.json, удаляет лог, телеметрию и кэш."""
+    removed = []
+    if pz_dir:
+        json_path = os.path.join(pz_dir, "ProjectZomboid64.json")
+        if os.path.isfile(json_path):
+            try:
+                with open(json_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                old_args = data.get("vmArgs", [])
+                new_args = [
+                    a for a in old_args
+                    if a != HATELOVE_AGENT_ARG
+                    and "hatelove-agent.jar" not in str(a).lower()
+                    and not str(a).startswith("-Dhatelove.")
+                ]
+                if len(new_args) != len(old_args):
+                    data["vmArgs"] = new_args
+                    with open(json_path, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=4)
+                    removed.append("ProjectZomboid64.json")
+            except Exception as e:
+                return False, f"Не удалось очистить ProjectZomboid64.json: {e}"
+
+        hl_dir = os.path.join(pz_dir, "hatelove")
+        if os.path.isdir(hl_dir):
+            try:
+                shutil.rmtree(hl_dir)
+                removed.append("папка hatelove/")
+            except Exception as e:
+                return False, f"Не удалось удалить папку hatelove (закройте игру): {e}"
+
+    for fp, lbl in (
+        (HATELOVE_AGENT_LOG_PATH, "hatelove_agent.log"),
+        (HATELOVE_TELEMETRY_PATH, "hatelove_vram_telemetry.json"),
+        (HATELOVE_CRASH_STATE_PATH, "agent_crash_guard.json"),
+    ):
+        if fp and os.path.isfile(fp):
+            try:
+                os.remove(fp)
+                removed.append(lbl)
+            except Exception:
+                pass
+
+    if clear_cache:
+        tex_cache = os.path.join(os.environ.get("LOCALAPPDATA", ""), "HATElove_Optimizator", "texcache")
+        if os.path.isdir(tex_cache):
+            shutil.rmtree(tex_cache, ignore_errors=True)
+            removed.append("кэш DXT")
+
+    if not removed:
+        return True, "следов hatelove-agent не найдено"
+    return True, "удалено: " + ", ".join(removed)
+
+
+def read_hatelove_telemetry(max_age_sec=10):
+    """Читает JSON телеметрии VRAM и шипов 1%-low от hatelove-agent.jar."""
+    if not os.path.isfile(HATELOVE_TELEMETRY_PATH):
+        return None
+    try:
+        if max_age_sec is not None and (time.time() - os.path.getmtime(HATELOVE_TELEMETRY_PATH)) > max_age_sec:
+            return None
+        with open(HATELOVE_TELEMETRY_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _load_agent_crash_state():
+    if not os.path.isfile(HATELOVE_CRASH_STATE_PATH):
+        return {}
+    try:
+        with open(HATELOVE_CRASH_STATE_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_agent_crash_state(state):
+    try:
+        with open(HATELOVE_CRASH_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def compute_smart_cpu_affinity():
+    """
+    Определяет топологию CPU через WinAPI GetLogicalProcessorInformationEx (без прав администратора):
+    - Гибридные CPU (P/E-ядра): игра -> P-ядра, фоновые процессы -> E-ядра.
+    - Много-CCD Ryzen (несколько L3-кэшей >= 6 потоков): игра -> 1-й L3-кластер (CCD0), фон -> остальные.
+    - Обычный CPU: игра -> потоки 2..N-1 (оставляя 0-1 системе/OBS), фон -> 0-1.
+    """
+    total = psutil.cpu_count(logical=True) or 0
+    if total <= 4:
+        return None, None, "стандарт (≤4 потоков)"
+
+    def _mask_to_cpus(mask):
+        return [bit for bit in range(64) if (mask >> bit) & 1]
+
+    try:
+        kernel32 = ctypes.windll.kernel32
+        get_info = kernel32.GetLogicalProcessorInformationEx
+        get_info.argtypes = [wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+        get_info.restype = wintypes.BOOL
+
+        def _query_raw(rel):
+            size = wintypes.DWORD(0)
+            get_info(rel, None, ctypes.byref(size))
+            if size.value == 0:
+                return b""
+            buf = ctypes.create_string_buffer(size.value)
+            if not get_info(rel, buf, ctypes.byref(size)):
+                return b""
+            return buf.raw[:size.value]
+
+        raw_cores = _query_raw(0)
+        eff_groups = {}
+        off = 0
+        while off + 8 <= len(raw_cores):
+            rel, rec_size = struct.unpack_from("<II", raw_cores, off)
+            if rec_size < 48 or off + rec_size > len(raw_cores):
+                break
+            if rel == 0:
+                eff_cls = raw_cores[off + 9]
+                group_cnt = struct.unpack_from("<H", raw_cores, off + 30)[0]
+                if group_cnt >= 1 and off + 48 <= len(raw_cores):
+                    mask, grp = struct.unpack_from("<QH", raw_cores, off + 32)
+                    if grp == 0 and mask:
+                        eff_groups.setdefault(eff_cls, []).extend(_mask_to_cpus(mask))
+            off += rec_size
+
+        if len(eff_groups) >= 2:
+            max_eff = max(eff_groups.keys())
+            p_cpus = sorted(set(eff_groups[max_eff]))
+            e_cpus = sorted({c for k, v in eff_groups.items() if k != max_eff for c in v})
+            if len(p_cpus) >= 4 and e_cpus:
+                return p_cpus, e_cpus, f"Гибридный CPU: P-ядра ({len(p_cpus)} пот.) / фон на E-ядра ({len(e_cpus)} пот.)"
+
+        raw_cache = _query_raw(2)
+        l3_clusters = []
+        off = 0
+        while off + 56 <= len(raw_cache):
+            rel, rec_size = struct.unpack_from("<II", raw_cache, off)
+            if rec_size < 56 or off + rec_size > len(raw_cache):
+                break
+            if rel == 2:
+                level = raw_cache[off + 8]
+                if level == 3:
+                    mask, grp = struct.unpack_from("<QH", raw_cache, off + 40)
+                    if grp == 0 and mask:
+                        cpus = sorted(_mask_to_cpus(mask))
+                        if cpus and cpus not in l3_clusters:
+                            l3_clusters.append(cpus)
+            off += rec_size
+
+        if len(l3_clusters) >= 2:
+            primary_ccd = max(l3_clusters, key=len)
+            other_cpus = sorted({c for cl in l3_clusters if cl is not primary_ccd for c in cl})
+            if len(primary_ccd) >= 6 and other_cpus:
+                return primary_ccd, other_cpus, f"Multi-CCD: 1-й L3-кластер ({len(primary_ccd)} пот.) / фон ({len(other_cpus)} пот.)"
+    except Exception:
+        pass
+
+    return list(range(2, total)), [0, 1], f"Стандартный L3: потоки 2..{total - 1} (0–1 для ОС/OBS)"
+
+
+PZOPT_JIT_FLAGS = (
+    "-Dpzopt.jit=steady",
+    "-XX:PerMethodTrapLimit=0",
+    "-XX:PerBytecodeTrapLimit=0",
+    "-XX:-UseTypeSpeculation",
+)
+
+
+def _order_java_agents(vm_args, pz_dir, cfg=None, bypass_hatelove=False, restore_pzopt=True):
+    """Строгий порядок Java-агентов: 1) pzopt-agent.jar, 2) hatelove-agent.jar, 3) zbNative."""
+    has_pzopt = any(a == PZOPT_AGENT_ARG for a in vm_args)
+    if (not has_pzopt) and restore_pzopt and pz_dir and is_pzopt_installed_current(pz_dir):
+        has_pzopt = True
+    has_zb = any(a == "-agentlib:zbNative" for a in vm_args)
+    if cfg is not None:
+        want_hl = (
+            bool(cfg.get("hatelove_agent_enabled", True))
+            and (not bypass_hatelove)
+            and is_hatelove_agent_present(pz_dir)
+        )
+    else:
+        want_hl = any(a == HATELOVE_AGENT_ARG for a in vm_args) and is_hatelove_agent_present(pz_dir)
+
+    rest = [
+        a for a in vm_args
+        if a not in (PZOPT_AGENT_ARG, HATELOVE_AGENT_ARG, "-agentlib:zbNative")
+        and "hatelove-agent.jar" not in str(a).lower()
+    ]
+    ordered = []
+    if has_pzopt:
+        ordered.append(PZOPT_AGENT_ARG)
+    if want_hl:
+        ordered.append(HATELOVE_AGENT_ARG)
+    if has_zb:
+        ordered.append("-agentlib:zbNative")
+    ordered.extend(rest)
+    return ordered
+
 def verify_jvm_args(pz_dir, vm_args):
     java_exe = os.path.join(pz_dir, "jre64", "bin", "java.exe")
     if not os.path.exists(java_exe):
         return True, "проверка пропущена"
-    test_flags = [a for a in vm_args if a.startswith("-X")]
+    test_flags = [
+        a for a in vm_args
+        if a.startswith("-X")
+        and not a.startswith(("-Xms", "-Xmx"))
+        and a != "-XX:+AlwaysPreTouch"
+    ]
+    test_flags = ["-Xms64m", "-Xmx64m"] + test_flags
     try:
         res = subprocess.run([java_exe] + test_flags + ["-version"], capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW)
         if res.returncode == 0:
@@ -1685,7 +2176,7 @@ def verify_jvm_args(pz_dir, vm_args):
         return False, str(e)
 
 
-def apply_jvm_patch(cfg):
+def apply_jvm_patch(cfg, specs=None, bypass_hatelove_agent=False):
     json_path = os.path.join(cfg["pz_dir"], "ProjectZomboid64.json")
     if not os.path.exists(json_path):
         return False, "ProjectZomboid64.json не найден"
@@ -1698,20 +2189,27 @@ def apply_jvm_patch(cfg):
 
     drop_prefixes = (
         "-Xms", "-Xmx", "-XX:+UseZGC", "-XX:+UseG1GC", "-XX:+UseParallelGC",
-        "-XX:+AlwaysPreTouch", "-XX:MaxGCPauseMillis", "-XX:+DisableExplicitGC",
+        "-XX:+AlwaysPreTouch", "-XX:MaxGCPauseMillis",
+        "-XX:+DisableExplicitGC", "-XX:+ExplicitGCInvokesConcurrent",
         "-XX:+PerfDisableSharedMem", "-XX:+UseStringDeduplication",
         "-XX:+ZGenerational", "-XX:SoftMaxHeapSize",
         "-XX:ConcGCThreads", "-XX:ParallelGCThreads",
-        "-XX:-ZUncommit", "-XX:+ZUncommit", "-XX:ReservedCodeCacheSize",
+        "-XX:-ZUncommit", "-XX:+ZUncommit", "-XX:ZAllocationSpikeTolerance=",
+        "-XX:ReservedCodeCacheSize",
         "-XX:+UseCompressedOops", "-XX:+TieredCompilation",
         "-XX:G1HeapRegionSize", "-XX:InitiatingHeapOccupancyPercent",
         "-XX:G1ReservePercent", "-XX:+UnlockExperimentalVMOptions",
-        "-XX:G1NewSizePercent", "-XX:G1MaxNewSizePercent"
+        "-XX:G1NewSizePercent", "-XX:G1MaxNewSizePercent",
+        "-XX:MaxDirectMemorySize=", "-XX:FreqInlineSize=", "-XX:MaxInlineSize=",
+        "-XX:G1MixedGCCountTarget=", "-XX:G1MixedGCLiveThresholdPercent=",
+        "-Dhatelove.",
     )
 
     def _is_gc_or_managed_arg(arg):
         s = str(arg or "").strip()
         if s.startswith(drop_prefixes):
+            return True
+        if s == HATELOVE_AGENT_ARG or "hatelove-agent.jar" in s.lower():
             return True
         if re.match(r"^-XX:[+-]Use[A-Za-z0-9]+GC$", s):
             return True
@@ -1738,19 +2236,21 @@ def apply_jvm_patch(cfg):
 
     vm_args = [a for a in data.get("vmArgs", []) if not _is_gc_or_managed_arg(a)]
     ram_num = int(re.sub(r"\D", "", str(cfg.get("ram", "10G"))) or "8")
+    total_ram_gb = round(psutil.virtual_memory().total / (1024 ** 3))
     pretouch = cfg.get("jvm_pretouch", True)
     xms_num = ram_num if pretouch else min(4, max(2, ram_num // 2))
+    direct_mem = "1024m" if total_ram_gb <= 10 else ("2048m" if total_ram_gb <= 20 else "4096m")
 
     vm_args.extend([
         f"-Xms{xms_num}G", f"-Xmx{ram_num}G",
-        "-XX:+DisableExplicitGC", "-XX:+UseCompressedOops", "-XX:+TieredCompilation",
+        f"-XX:MaxDirectMemorySize={direct_mem}",
+        "-XX:+ExplicitGCInvokesConcurrent", "-XX:+UseCompressedOops", "-XX:+TieredCompilation",
     ])
     if pretouch:
         vm_args.append("-XX:+AlwaysPreTouch")
     if cfg.get("disable_perf_shm", True):
         vm_args.append("-XX:+PerfDisableSharedMem")
     if cfg.get("expand_code_cache", True):
-        total_ram_gb = round(psutil.virtual_memory().total / (1024 ** 3))
         cc_size = "256m" if total_ram_gb < 12 else "512m"
         vm_args.append(f"-XX:ReservedCodeCacheSize={cc_size}")
     if cfg.get("limit_gc_threads", True):
@@ -1758,28 +2258,83 @@ def apply_jvm_patch(cfg):
         vm_args.extend([f"-XX:ConcGCThreads={max(1, min(3, cores // 3))}", f"-XX:ParallelGCThreads={max(2, min(6, cores - 2))}"])
 
     if cfg["gc"] == "ZGC":
-        vm_args.append("-XX:+UseZGC")
+        vm_args.extend([
+            "-XX:+UseZGC",
+            "-XX:ZAllocationSpikeTolerance=4",
+        ])
+        if 21 <= get_pz_java_major(cfg["pz_dir"]) <= 22:
+            vm_args.append("-XX:+ZGenerational")
         if cfg.get("zgc_no_uncommit", True):
             vm_args.append("-XX:-ZUncommit")
     else:
-        gc_pause = str(cfg.get("gc_pause", "10"))
+        gc_pause = str(cfg.get("gc_pause", "15"))
         g1_region = "8m" if ram_num <= 4 else "16m"
         vm_args.extend([
             "-XX:+UseG1GC",
             f"-XX:MaxGCPauseMillis={gc_pause}",
-            "-XX:+UseStringDeduplication",
             f"-XX:G1HeapRegionSize={g1_region}",
             "-XX:InitiatingHeapOccupancyPercent=35",
             "-XX:G1ReservePercent=15",
             "-XX:+UnlockExperimentalVMOptions",
-            "-XX:G1NewSizePercent=20",
-            "-XX:G1MaxNewSizePercent=40",
+            "-XX:G1MixedGCCountTarget=8",
+            "-XX:G1MixedGCLiveThresholdPercent=85",
+        ])
+
+    hl_active = (
+        bool(cfg.get("hatelove_agent_enabled", True))
+        and (not bypass_hatelove_agent)
+        and is_hatelove_agent_present(cfg["pz_dir"])
+    )
+    if hl_active:
+        def _b(k, d=True):
+            return "true" if cfg.get(k, d) else "false"
+        pzopt_active = is_pzopt_installed_current(cfg["pz_dir"])
+        vram_steady_on = False if pzopt_active else bool(cfg.get("hatelove_vram_steady", True))
+        gl_state_on = False if pzopt_active else bool(cfg.get("hatelove_gl_state_shadow", False))
+        gl_uniform_on = False if pzopt_active else bool(cfg.get("hatelove_gl_uniform_shadow", False))
+        gl_err_on = False if pzopt_active else bool(cfg.get("hatelove_gl_error_filter", True))
+        thread_sculpt_on = False if pzopt_active else bool(cfg.get("hatelove_thread_sculpt", True))
+        vram_tele_on = bool(cfg.get("hatelove_vram_telemetry", True))
+        fmod_cap_on = bool(cfg.get("hatelove_fmod_voice_cap", True))
+        font_cache_on = bool(cfg.get("hatelove_font_cache", True))
+
+        vram_gb = int((specs or {}).get("vram_gb") or get_gpu_vram_gb() or 0)
+        auto_tex = str(cfg.get("hatelove_auto_tex_compress", "auto"))
+        tex_down = str(cfg.get("hatelove_tex_downscale", "auto"))
+        if vram_gb > 4:
+            if auto_tex == "auto":
+                auto_tex = "off"
+            if tex_down == "auto":
+                tex_down = "off"
+
+        if vram_gb > 0:
+            vm_args.append(f"-Dhatelove.vramGb={vram_gb}")
+        vm_args.extend([
+            f"-Dhatelove.ramGb={total_ram_gb}",
+            f"-Dhatelove.vramSteady={'true' if vram_steady_on else 'false'}",
+            f"-Dhatelove.glStateShadow={'true' if gl_state_on else 'false'}",
+            f"-Dhatelove.glUniformShadow={'true' if gl_uniform_on else 'false'}",
+            f"-Dhatelove.glErrorFilter={'true' if gl_err_on else 'false'}",
+            f"-Dhatelove.autoTexCompress={auto_tex}",
+            f"-Dhatelove.texDownscale={tex_down}",
+            f"-Dhatelove.texDiskCache={'false' if auto_tex == 'off' else _b('hatelove_tex_disk_cache', True)}",
+            f"-Dhatelove.directRamGuard={_b('hatelove_direct_ram_guard', True)}",
+            f"-Dhatelove.asyncConsole={_b('hatelove_async_console', True)}",
+            f"-Dhatelove.threadSculpt={'true' if thread_sculpt_on else 'false'}",
+            f"-Dhatelove.fontCache={'true' if font_cache_on else 'false'}",
+            f"-Dhatelove.fmodVoiceCap={'true' if fmod_cap_on else 'false'}",
+            f"-Dhatelove.vramTelemetry={'true' if vram_tele_on else 'false'}",
+            f"-Dhatelove.safeMode={_b('hatelove_safe_mode', False)}",
+            f"-Dhatelove.telemetryPath={HATELOVE_TELEMETRY_PATH}",
         ])
 
     vm_args = _ensure_jre_bin_in_lib_path(vm_args)
-    if PZOPT_AGENT_ARG in vm_args:
-        vm_args = [PZOPT_AGENT_ARG] + [a for a in vm_args if a != PZOPT_AGENT_ARG]
+    vm_args = _order_java_agents(vm_args, cfg["pz_dir"], cfg=cfg, bypass_hatelove=bypass_hatelove_agent)
     data["vmArgs"] = vm_args
+    if PZOPT_AGENT_ARG in vm_args:
+        cp = data.get("classpath", [])
+        if "." not in cp:
+            data["classpath"] = ["."] + cp
     if isinstance(data.get("windows"), dict):
         for ver_obj in data["windows"].values():
             if isinstance(ver_obj, dict) and isinstance(ver_obj.get("vmArgs"), list):
@@ -1787,13 +2342,23 @@ def apply_jvm_patch(cfg):
 
     ok, check_msg = verify_jvm_args(cfg["pz_dir"], vm_args)
     if not ok:
-        if os.path.exists(bak_path):
-            shutil.copy2(bak_path, json_path)
-        return False, f"Откат: {check_msg}"
+        opt_flags = (
+            "-XX:FreqInlineSize=", "-XX:MaxInlineSize=",
+            "-XX:G1MixedGCCountTarget=", "-XX:G1MixedGCLiveThresholdPercent=",
+        )
+        vm_args_core = [a for a in vm_args if not str(a).startswith(opt_flags)]
+        ok2, check_msg2 = verify_jvm_args(cfg["pz_dir"], vm_args_core)
+        if ok2:
+            vm_args = vm_args_core
+            data["vmArgs"] = vm_args
+            ok, check_msg = True, f"{check_msg2} (базовые флаги)"
+        else:
+            return False, f"Отменено: {check_msg}"
 
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=4)
-    return True, f"Xms={xms_num}G, Xmx={ram_num}G, {cfg['gc']} ({check_msg})"
+    hl_tag = " + HATElove Agent" if hl_active else (" [Agent bypass]" if bypass_hatelove_agent else "")
+    return True, f"Xms={xms_num}G, Xmx={ram_num}G, Direct={direct_mem}, {cfg['gc']}{hl_tag} ({check_msg})"
 
 
 def apply_options_patch(cfg):
@@ -1851,7 +2416,7 @@ def apply_options_patch(cfg):
         tweaks["panCameraWhileAiming"] = "true"
 
     if cfg.get("smooth_light", cfg.get("smooth_frametime", True)):
-        tweaks["lightFPS"] = "30"
+        tweaks["lightFPS"] = "20" if cfg.get("deep_cpu_opt", True) else "30"
 
     tweaks["uiRenderOffscreen"] = "true" if cfg.get("ui_offscreen", True) else "false"
     ui_fps_val = str(cfg.get("ui_fps", tweaks.get("uiRenderFPS", "45")))
@@ -1917,19 +2482,21 @@ def apply_options_patch(cfg):
     tweaks["disableLightningDuringStorms"] = "true" if cfg.get("disable_lightning", True) else "false"
 
     zoom_map = {
-        "75": "75;50",
-        "100": "100;75;50",
-        "125": "125;100;75;50",
-        "150": "150;125;100;75;50",
-        "175": "175;150;125;100;75;50",
-        "200": "200;175;150;125;100;75;50",
-        "250": "250;225;200;175;150;125;100;75;50",
+        "25": "25",
+        "50": "50;25",
+        "75": "75;50;25",
+        "100": "75;50;25",
+        "125": "125;75;50;25",
+        "150": "150;125;75;50;25",
+        "175": "175;150;125;75;50;25",
+        "200": "200;175;150;125;75;50;25",
+        "250": "250;225;200;175;150;125;75;50;25",
     }
     max_zoom = str(cfg.get("max_zoom", "175" if cfg.get("limit_max_zoom", False) else "250"))
-    zoom_str = zoom_map.get(max_zoom, zoom_map["250"])
+    zoom_str = zoom_map.get(max_zoom, zoom_map["100"])
     tweaks["zoom"] = "true"
-    tweaks["zoomLevels1x"] = zoom_str
     tweaks["zoomLevels2x"] = zoom_str
+    tweaks["zoomLevels1x"] = zoom_str
 
     legacy_drop = {"lightingFPS", "puddlesQuality", "waterQuality", "skybox", "fps"}
     with open(OPTIONS_PATH, "r", encoding="utf-8", errors="ignore") as f:
@@ -2073,14 +2640,21 @@ def apply_b42_fps_boost_options(cfg=None):
 
 
 _orig_apply_options_patch_b42 = apply_options_patch
+_LAST_WRITTEN_OPTIONS_MTIME = 0.0
 
 
 def apply_options_patch(cfg, *args, sync_pzopt=True, force_pzopt_reset=False, **kwargs):
+    global _LAST_WRITTEN_OPTIONS_MTIME
     res = _orig_apply_options_patch_b42(cfg, *args, **kwargs)
     try:
         apply_b42_fps_boost_options(cfg)
     except Exception:
         pass
+    if os.path.isfile(OPTIONS_PATH):
+        try:
+            _LAST_WRITTEN_OPTIONS_MTIME = os.path.getmtime(OPTIONS_PATH)
+        except OSError:
+            pass
     fc_vp = os.path.join(ZOMBOID_USER_DIR, "viewpoint-frame-caps.properties")
     if os.path.isfile(fc_vp):
         try:
@@ -2114,10 +2688,11 @@ def apply_options_patch(cfg, *args, sync_pzopt=True, force_pzopt_reset=False, **
             pass
     return res
 
-def set_browsers_priority(low=True):
+def set_browsers_priority(low=True, bg_cpus=None):
     changed = 0
     target_cpu = psutil.BELOW_NORMAL_PRIORITY_CLASS if low else psutil.NORMAL_PRIORITY_CLASS
     target_io = psutil.IOPRIO_VERYLOW if low else psutil.IOPRIO_NORMAL
+    all_cpus = list(range(psutil.cpu_count(logical=True) or 1)) if not low else None
     for p in psutil.process_iter(["name"]):
         try:
             name = (p.info["name"] or "").lower()
@@ -2129,6 +2704,16 @@ def set_browsers_priority(low=True):
                     p.ionice(target_io)
                 except Exception:
                     pass
+                if low and bg_cpus:
+                    try:
+                        p.cpu_affinity(bg_cpus)
+                    except Exception:
+                        pass
+                elif (not low) and all_cpus:
+                    try:
+                        p.cpu_affinity(all_cpus)
+                    except Exception:
+                        pass
         except Exception:
             pass
     return changed
@@ -2175,7 +2760,7 @@ def apply_normal_profile_cfg(cfg, specs=None):
     out["smooth_light"] = (not weak_pc)
     out["ui_fps"] = "30" if weak_pc else ("60" if cpu_tier == "high" else "45")
     out["ui_offscreen"] = True
-    out["gl_threaded"] = (has_gpu and gpu_vendor == "nvidia")
+    out["gl_threaded"] = False
     out["deep_cpu_opt"] = (cpu_tier != "high")
     out["disable_rain_all"] = True
     out["disable_wind"] = True
@@ -2339,8 +2924,8 @@ def set_windows_autostart_tray(enable=False):
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, run_key) as k:
             if enable:
-                if getattr(sys, "frozen", False):
-                    cmd = f'"{os.path.abspath(sys.executable)}" --tray'
+                if IS_COMPILED:
+                    cmd = f'"{get_app_exe_path()}" --tray'
                 else:
                     cmd = f'"{os.path.abspath(sys.executable)}" "{os.path.abspath(__file__)}" --tray'
                 winreg.SetValueEx(k, val_name, 0, winreg.REG_SZ, cmd)
@@ -2361,8 +2946,8 @@ def set_windows_autostart_launcher(enable=False):
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, run_key) as k:
             if enable:
-                if getattr(sys, "frozen", False):
-                    cmd = f'"{os.path.abspath(sys.executable)}" --launcher'
+                if IS_COMPILED:
+                    cmd = f'"{get_app_exe_path()}" --launcher'
                 else:
                     cmd = f'"{os.path.abspath(sys.executable)}" "{os.path.abspath(__file__)}" --launcher'
                 winreg.SetValueEx(k, val_name, 0, winreg.REG_SZ, cmd)
@@ -2570,15 +3155,35 @@ def find_steam_exe():
     return ""
 
 
+def _get_live_steam_pids():
+    pids = set()
+    for p in psutil.process_iter(["pid", "name"]):
+        try:
+            if (p.info["name"] or "").lower() == "steam.exe":
+                pids.add(int(p.info["pid"]))
+        except Exception:
+            pass
+    return pids
+
+
 def is_steam_logged_in():
-    """Проверяет, что Steam не просто запущен, а уже авторизован в аккаунт (готов к SteamAPI_Init)."""
-    if not is_process_running({"steam.exe"}):
+    """Проверяет, что живой steam.exe совпадает с ActiveProcess\\pid и вошёл в аккаунт."""
+    live_pids = _get_live_steam_pids()
+    if not live_pids:
         return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as k:
-            pid, _ = winreg.QueryValueEx(k, "pid")
-            active_user, _ = winreg.QueryValueEx(k, "ActiveUser")
-            return int(pid) > 0 and int(active_user) > 0
+            pid = int(winreg.QueryValueEx(k, "pid")[0])
+            active_user = int(winreg.QueryValueEx(k, "ActiveUser")[0])
+            if pid not in live_pids or active_user <= 0:
+                return False
+            try:
+                dll_path = str(winreg.QueryValueEx(k, "SteamClientDll64")[0] or "").strip()
+                if not dll_path or not os.path.isfile(dll_path):
+                    return False
+            except FileNotFoundError:
+                pass
+            return True
     except Exception:
         return False
 
@@ -2595,7 +3200,7 @@ def ensure_steam_running(stage_cb=None, timeout_sec=60):
     if is_steam_logged_in():
         return True, "Steam уже запущен и авторизован."
 
-    if not is_process_running({"steam.exe"}):
+    if not _get_live_steam_pids():
         steam_exe = find_steam_exe()
         if not steam_exe:
             return False, "Не удалось автоматически найти steam.exe. Запустите Steam вручную и повторите вход."
@@ -2610,8 +3215,8 @@ def ensure_steam_running(stage_cb=None, timeout_sec=60):
     _emit("Ожидание входа в аккаунт Steam...")
     while time.time() < deadline:
         if is_steam_logged_in():
-            # Короткая пауза, чтобы IPC-сервисы Steam точно поднялись после авторизации
-            time.sleep(1.5)
+            # Пауза для гарантированного поднятия IPC-канала steamclient64.dll на холодном старте
+            time.sleep(3.5)
             return True, "Steam запущен и готов."
         time.sleep(0.5)
 
@@ -3134,6 +3739,7 @@ def download_pzopt_release_zip(rev, dest_zip, stage_cb=None, meta_out=None):
             with urllib.request.urlopen(dl_req, timeout=25) as r_in, open(dest_zip, "wb") as f_out:
                 total = int(r_in.headers.get("Content-Length") or 0)
                 done = 0
+                last_pct = -1
                 while True:
                     chunk = r_in.read(65536)
                     if not chunk:
@@ -3142,7 +3748,9 @@ def download_pzopt_release_zip(rev, dest_zip, stage_cb=None, meta_out=None):
                     done += len(chunk)
                     if total > 0:
                         pct = min(100, int(done * 100 / total))
-                        _emit(f"Этап 3/4: Скачивание {target_name} ({pct}%)...")
+                        if pct != last_pct:
+                            last_pct = pct
+                            _emit(f"Этап 3/4: Скачивание {target_name} с GitHub ({pct}%)...")
             return True
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise RuntimeError(
@@ -3163,8 +3771,9 @@ def ensure_pzopt_agent_first(pz_dir, enable=True):
     vm_args = [a for a in data.get("vmArgs", []) if a != PZOPT_AGENT_ARG]
     if enable:
         vm_args.insert(0, PZOPT_AGENT_ARG)
-    if PZOPT_AGENT_ARG in vm_args:
-        vm_args = [PZOPT_AGENT_ARG] + [a for a in vm_args if a != PZOPT_AGENT_ARG]
+    else:
+        vm_args = [a for a in vm_args if a not in PZOPT_JIT_FLAGS]
+    vm_args = _order_java_agents(vm_args, pz_dir, restore_pzopt=enable)
     data["vmArgs"] = vm_args
 
     cp = data.get("classpath", [])
@@ -3307,7 +3916,7 @@ def build_pzopt_preset_dict(specs=None, cfg=None):
         "fogScalePct": "25",
         "frameClockSmooth": "false",
         "frameQueue": "false",
-        "frameStartGate": "false",
+        "frameStartGate": "true",
         "gcSlack": "true",
         "genFastSimplex": "true",
         "genNoiseAheadCpu": "true",
@@ -3315,7 +3924,7 @@ def build_pzopt_preset_dict(specs=None, cfg=None):
         "genRegexCache": "true",
         "genSkipLater": "true",
         "glNoError": "true",
-        "gpuMaxFrames": "3",
+        "gpuMaxFrames": "2",
         "handoffBudgetPct": "10",
         "handoffChunkRand": "true",
         "handoffMidSplit": "true",
@@ -3356,7 +3965,7 @@ def build_pzopt_preset_dict(specs=None, cfg=None):
         "profilerOffSkip": "true",
         "programCache": "true",
         "reflexBoost": "true" if gpu_vendor == "nvidia" else "false",
-        "reflexSleep": "false",
+        "reflexSleep": "true",
         "renderPrewarm": "true",
         "ringSharedIndex": "true",
         "separateMemo": "true",
@@ -3368,7 +3977,7 @@ def build_pzopt_preset_dict(specs=None, cfg=None):
         "uiAnimate": "false",
         "uiHoverHz": "30",
         "uiLuaFast": "true",
-        "uiRetainedMods": "false",
+        "uiRetainedMods": "true",
         "uiSlack": "true",
         "uiTickStagger": "true",
         "unseenNoBones": "true",
@@ -3408,22 +4017,27 @@ def build_pzopt_preset_dict(specs=None, cfg=None):
     use_fsr1 = bool((cfg or {}).get("pzopt_fsr1", False))
 
     chunk_mode = str((cfg or {}).get("chunk_grid", "auto")).strip().lower()
-    if chunk_mode in ("7", "9", "11", "13"):
+    if chunk_mode == "0":
+        chosen_grid = "0"
+        grid_txt = "сетка сток (19×19)"
+    elif chunk_mode in ("7", "9", "11", "13", "15", "19"):
         chosen_grid = chunk_mode
         grid_txt = f"сетка {chunk_mode}×{chunk_mode}"
     else:
-        # Гибкая автоматика по железу и максимальному зуму
+        # Автоматика под железо и зум (база 11×11 по правилам PZ_Optimization: без лимита авто 90 км/ч)
         if weak_pc:
-            chosen_grid = "7" if max_zoom <= 125 else "9"
-        elif cpu_tier != "high" or max_zoom <= 175:
-            chosen_grid = "9" if max_zoom <= 175 else "11"
+            chosen_grid = "9" if ultra_stab else "11"
+        elif cpu_tier != "high":
+            chosen_grid = "11" if max_zoom <= 150 else "13"
         else:
-            chosen_grid = "auto"
-        grid_txt = "сетка авто" if chosen_grid == "auto" else f"сетка {chosen_grid}×{chosen_grid}"
+            chosen_grid = "13" if max_zoom <= 175 else "15"
+        grid_txt = f"сетка {chosen_grid}×{chosen_grid}"
 
-    if chosen_grid != "auto":
+    if chosen_grid != "0":
         settings["chunkGridWidth"] = chosen_grid
-    settings["chunkGridFollowView"] = "true" if (cfg or {}).get("chunk_follow_view", True) else "false"
+    # chunkGridFollowView работает только в одиночке и только на сетках шире ваниллы (>19)
+    if chosen_grid.isdigit() and int(chosen_grid) > 19:
+        settings["chunkGridFollowView"] = "true" if (cfg or {}).get("chunk_follow_view", True) else "false"
 
     if weak_pc:
         settings["fileThreads"] = "2"
@@ -3451,9 +4065,9 @@ def build_pzopt_preset_dict(specs=None, cfg=None):
         profile_label = f"HATELOVE_OPTIMIZATION MAX — {grid_txt}, потоки 2/{settings['charDrawThreads']}, Lua 30Hz, 3D-зомби 64"
     elif cpu_tier != "high" or max_zoom <= 175:
         settings["fileThreads"] = "4"
-        settings["charDrawThreads"] = "8"
+        settings["charDrawThreads"] = "6" if cores >= 6 else "4"
         settings["zombieLodMin3d"] = "64"
-        profile_label = f"HATELOVE_OPTIMIZATION MAX — All Opt + LuaJIT + Sim60 + {grid_txt}, потоки 4/8"
+        profile_label = f"HATELOVE_OPTIMIZATION MAX — All Opt + LuaJIT + Sim60 + {grid_txt}, потоки 4/{settings['charDrawThreads']}"
     else:
         settings["fileThreads"] = "6"
         settings["charDrawThreads"] = "8"
@@ -3574,48 +4188,6 @@ def ensure_pzopt_mod_enabled_in_default_txt(pz_dir=""):
     except Exception:
         return False
 
-
-PZOPT_PROBE_CLASS_B64 = (
-    "yv66vgAAADEAiAEAClB6b3B0UHJvYmUHAAEBABBqYXZhL2xhbmcvT2JqZWN0BwADAQAQamF2YS9s"
-    "YW5nL1N5c3RlbQcABQEAA291dAEAFUxqYXZhL2lvL1ByaW50U3RyZWFtOwwABwAICQAGAAkBABNq"
-    "YXZhL2lvL1ByaW50U3RyZWFtBwALAQAHcHJpbnRsbgEAFShMamF2YS9sYW5nL1N0cmluZzspVgwA"
-    "DQAOCgAMAA8BAA9qYXZhL2xhbmcvQ2xhc3MHABEBAAdmb3JOYW1lAQAlKExqYXZhL2xhbmcvU3Ry"
-    "aW5nOylMamF2YS9sYW5nL0NsYXNzOwwAEwAUCgASABUBABZnZXREZWNsYXJlZENvbnN0cnVjdG9y"
-    "AQAzKFtMamF2YS9sYW5nL0NsYXNzOylMamF2YS9sYW5nL3JlZmxlY3QvQ29uc3RydWN0b3I7DAAX"
-    "ABgKABIAGQEAEWdldERlY2xhcmVkTWV0aG9kAQBAKExqYXZhL2xhbmcvU3RyaW5nO1tMamF2YS9s"
-    "YW5nL0NsYXNzOylMamF2YS9sYW5nL3JlZmxlY3QvTWV0aG9kOwwAGwAcCgASAB0BAB1qYXZhL2xh"
-    "bmcvcmVmbGVjdC9Db25zdHJ1Y3RvcgcAHwEADXNldEFjY2Vzc2libGUBAAQoWilWDAAhACIKACAA"
-    "IwEAC25ld0luc3RhbmNlAQAnKFtMamF2YS9sYW5nL09iamVjdDspTGphdmEvbGFuZy9PYmplY3Q7"
-    "DAAlACYKACAAJwEAGGphdmEvbGFuZy9yZWZsZWN0L01ldGhvZAcAKQoAKgAjAQAGaW52b2tlAQA5"
-    "KExqYXZhL2xhbmcvT2JqZWN0O1tMamF2YS9sYW5nL09iamVjdDspTGphdmEvbGFuZy9PYmplY3Q7"
-    "DAAsAC0KACoALgEAEGphdmEvbGFuZy9TdHJpbmcHADABAAZlcXVhbHMBABUoTGphdmEvbGFuZy9P"
-    "YmplY3Q7KVoMADIAMwoAMQA0AQAEdHJpbQEAFCgpTGphdmEvbGFuZy9TdHJpbmc7DAA2ADcKADEA"
-    "OAEABmxlbmd0aAEAAygpSQwAOgA7CgAxADwBAAd2YWx1ZU9mAQAmKExqYXZhL2xhbmcvT2JqZWN0"
-    "OylMamF2YS9sYW5nL1N0cmluZzsMAD4APwoAMQBAAQAGY29uY2F0AQAmKExqYXZhL2xhbmcvU3Ry"
-    "aW5nOylMamF2YS9sYW5nL1N0cmluZzsMAEIAQwoAMQBEAQATamF2YS9uaW8vZmlsZS9QYXRocwcA"
-    "RgEAA2dldAEAOyhMamF2YS9sYW5nL1N0cmluZztbTGphdmEvbGFuZy9TdHJpbmc7KUxqYXZhL25p"
-    "by9maWxlL1BhdGg7DABIAEkKAEcASgEAE2phdmEvbmlvL2ZpbGUvRmlsZXMHAEwBAAxyZWFkQWxs"
-    "TGluZXMBACYoTGphdmEvbmlvL2ZpbGUvUGF0aDspTGphdmEvdXRpbC9MaXN0OwwATgBPCgBNAFAB"
-    "AA5qYXZhL3V0aWwvTGlzdAcAUgEABHNpemUMAFQAOwsAUwBVAQAVKEkpTGphdmEvbGFuZy9PYmpl"
-    "Y3Q7DABIAFcLAFMAWAEAE2phdmEvbGFuZy9UaHJvd2FibGUHAFoBAAhnZXRDYXVzZQEAFygpTGph"
-    "dmEvbGFuZy9UaHJvd2FibGU7DABcAF0KAFsAXgEACmdldE1lc3NhZ2UMAGAANwoAWwBhAQAPcHJp"
-    "bnRTdGFja1RyYWNlAQAYKExqYXZhL2lvL1ByaW50U3RyZWFtOylWDABjAGQKAFsAZQEACGdldENs"
-    "YXNzAQATKClMamF2YS9sYW5nL0NsYXNzOwwAZwBoCgAEAGkBAAdnZXROYW1lDABrADcKABIAbAEA"
-    "DWdldFNpbXBsZU5hbWUMAG4ANwoAEgBvAQADbmV3CABxAQAGc3RhdGljCABzAQAGLS16ZXJvCAB1"
-    "AQAQamF2YS5sYW5nLlN0cmluZwgAdwEABVpFUk98CAB5AQADT0t8CAB7AQAERVJSfAgAfQEABkZB"
-    "VEFMfAgAfwEAAXwIAIEBAAI6IAgAgwEABENvZGUBAARtYWluAQAWKFtMamF2YS9sYW5nL1N0cmlu"
-    "ZzspVgAhAAIABAAAAAAAAQAJAIYAhwABAIUAAAG1AAgACgAAAZkqAzK4ABZMAU0TAHIqBTK2ADWZ"
-    "AB0rA70AErYAGk4tBLYAJC0DvQAEtgAoTacAKhMAdCoFMrYANZoAHisqBTIDvQAStgAeTi0EtgAr"
-    "LQEDvQAEtgAvTRMAdioGMrYANZkAMSsqBDIDvQAStgAeTi0EtgArLSwDvQAEtgAvuABBOgeyAAoT"
-    "AHoZB7YARbYAELErKgQyBL0AElkDEwB4uAAWU7YAHk4tBLYAKyoGMgO9ADG4AEu4AFE6BAM2BRUF"
-    "GQS5AFYBAKIAkxkEFQW5AFkCAMAAMbYAOToGGQa2AD2ZAHQtLAS9AARZAxkGU7YAL7gAQToHsgAK"
-    "EwB8GQa2AEUTAIK2AEUZB7YARbYAEKcARToHGQe2AF86CBkIxwAHGQc6CLIAChMAfhkGtgBFEwCC"
-    "tgBFGQi2AGq2AHC2AEUTAIS2AEUZCLYAYrgAQbYARbYAEIQFAaf/Z7E6BxkHtgBfOggZCMcABxkH"
-    "OgiyAAoTAIAZCLYAarYAbbYARRMAhLYARRkItgBiuABBtgBFtgAQGQeyAAq2AGaxAAIA4QENARAA"
-    "WwAAAVgBWQBbAAAAAA=="
-)
-
-
 def get_pzopt_lua_keys(pz_dir):
     """Читает все объявленные ключи настроек из pzopt_optimizations_options.lua установленного билда."""
     if not pz_dir or not os.path.isdir(pz_dir):
@@ -3638,6 +4210,20 @@ def get_pzopt_lua_keys(pz_dir):
         return keys
     except Exception:
         return set()
+
+
+def _is_valid_java_class_file(path):
+    """Проверяет, что .class не пустой и начинается с Java-заголовка 0xCAFEBABE."""
+    try:
+        if not path or not os.path.isfile(path) or os.path.getsize(path) < 256:
+            return False
+        with open(path, "rb") as f:
+            return f.read(4) == b"\xCA\xFE\xBA\xBE"
+    except Exception:
+        return False
+
+
+PZOPT_PROBE_B64 = "yv66vgAAAD0AlAoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWCgAIAAkHAAoMAAsADAEAD2phdmEvbGFuZy9DbGFzcwEAB2Zvck5hbWUBACUoTGphdmEvbGFuZy9TdHJpbmc7KUxqYXZhL2xhbmcvQ2xhc3M7BwAOAQAQamF2YS9sYW5nL1N0cmluZwoACAAQDAARABIBAAlnZXRNZXRob2QBAEAoTGphdmEvbGFuZy9TdHJpbmc7W0xqYXZhL2xhbmcvQ2xhc3M7KUxqYXZhL2xhbmcvcmVmbGVjdC9NZXRob2Q7CgAUABUHABYMABcAGAEAGGphdmEvbGFuZy9yZWZsZWN0L01ldGhvZAEADXNldEFjY2Vzc2libGUBAAQoWilWCAAaAQAGc3RhdGljCgANABwMAB0AHgEABmVxdWFscwEAFShMamF2YS9sYW5nL09iamVjdDspWgoACAAgDAAhACIBABZnZXREZWNsYXJlZENvbnN0cnVjdG9yAQAzKFtMamF2YS9sYW5nL0NsYXNzOylMamF2YS9sYW5nL3JlZmxlY3QvQ29uc3RydWN0b3I7CgAkACUHACYMACcAKAEAHWphdmEvbGFuZy9yZWZsZWN0L0NvbnN0cnVjdG9yAQALbmV3SW5zdGFuY2UBACcoW0xqYXZhL2xhbmcvT2JqZWN0OylMamF2YS9sYW5nL09iamVjdDsKACoAKwcALAwALQAuAQATamF2YS9uaW8vZmlsZS9QYXRocwEAA2dldAEAOyhMamF2YS9sYW5nL1N0cmluZztbTGphdmEvbGFuZy9TdHJpbmc7KUxqYXZhL25pby9maWxlL1BhdGg7CQAwADEHADIMADMANAEAIWphdmEvbmlvL2NoYXJzZXQvU3RhbmRhcmRDaGFyc2V0cwEABVVURl84AQAaTGphdmEvbmlvL2NoYXJzZXQvQ2hhcnNldDsKADYANwcAOAwAOQA6AQATamF2YS9uaW8vZmlsZS9GaWxlcwEADHJlYWRBbGxMaW5lcwEAQChMamF2YS9uaW8vZmlsZS9QYXRoO0xqYXZhL25pby9jaGFyc2V0L0NoYXJzZXQ7KUxqYXZhL3V0aWwvTGlzdDsLADwAPQcAPgwAPwBAAQAOamF2YS91dGlsL0xpc3QBAAhpdGVyYXRvcgEAFigpTGphdmEvdXRpbC9JdGVyYXRvcjsLAEIAQwcARAwARQBGAQASamF2YS91dGlsL0l0ZXJhdG9yAQAHaGFzTmV4dAEAAygpWgsAQgBIDABJAEoBAARuZXh0AQAUKClMamF2YS9sYW5nL09iamVjdDsKAA0ATAwATQBOAQAEdHJpbQEAFCgpTGphdmEvbGFuZy9TdHJpbmc7CgANAFAMAFEARgEAB2lzRW1wdHkKABQAUwwAVABVAQAGaW52b2tlAQA5KExqYXZhL2xhbmcvT2JqZWN0O1tMamF2YS9sYW5nL09iamVjdDspTGphdmEvbGFuZy9PYmplY3Q7CQBXAFgHAFkMAFoAWwEAEGphdmEvbGFuZy9TeXN0ZW0BAANvdXQBABVMamF2YS9pby9QcmludFN0cmVhbTsIAF0BAARudWxsCgACAF8MAGAATgEACHRvU3RyaW5nEgAAAGIMAGMAZAEAF21ha2VDb25jYXRXaXRoQ29uc3RhbnRzAQA4KExqYXZhL2xhbmcvU3RyaW5nO0xqYXZhL2xhbmcvU3RyaW5nOylMamF2YS9sYW5nL1N0cmluZzsKAGYAZwcAaAwAaQBqAQATamF2YS9pby9QcmludFN0cmVhbQEAB3ByaW50bG4BABUoTGphdmEvbGFuZy9TdHJpbmc7KVYHAGwBABNqYXZhL2xhbmcvVGhyb3dhYmxlCgACAG4MAG8AcAEACGdldENsYXNzAQATKClMamF2YS9sYW5nL0NsYXNzOwoACAByDABzAE4BAA1nZXRTaW1wbGVOYW1lEgABAGIHAHYBAApQem9wdFByb2JlAQAEQ29kZQEAD0xpbmVOdW1iZXJUYWJsZQEABG1haW4BABYoW0xqYXZhL2xhbmcvU3RyaW5nOylWAQANU3RhY2tNYXBUYWJsZQcAfQEAE1tMamF2YS9sYW5nL1N0cmluZzsBAApFeGNlcHRpb25zBwCAAQATamF2YS9sYW5nL0V4Y2VwdGlvbgEAClNvdXJjZUZpbGUBAA9Qem9wdFByb2JlLmphdmEBABBCb290c3RyYXBNZXRob2RzDwYAhQoAhgCHBwCIDABjAIkBACRqYXZhL2xhbmcvaW52b2tlL1N0cmluZ0NvbmNhdEZhY3RvcnkBAJgoTGphdmEvbGFuZy9pbnZva2UvTWV0aG9kSGFuZGxlcyRMb29rdXA7TGphdmEvbGFuZy9TdHJpbmc7TGphdmEvbGFuZy9pbnZva2UvTWV0aG9kVHlwZTtMamF2YS9sYW5nL1N0cmluZztbTGphdmEvbGFuZy9PYmplY3Q7KUxqYXZhL2xhbmcvaW52b2tlL0NhbGxTaXRlOwgAiwEABk9LfAF8AQgAjQEAB0VSUnwBfAEBAAxJbm5lckNsYXNzZXMHAJABACVqYXZhL2xhbmcvaW52b2tlL01ldGhvZEhhbmRsZXMkTG9va3VwBwCSAQAeamF2YS9sYW5nL2ludm9rZS9NZXRob2RIYW5kbGVzAQAGTG9va3VwACEAdQACAAAAAAACAAEABQAGAAEAdwAAAB0AAQABAAAABSq3AAGxAAAAAQB4AAAABgABAAAABwAJAHkAegACAHcAAAHSAAYACQAAANAqvgeiAASxKgMyuAAHTCsqBDIEvQAIWQMSDVO2AA9NLAS2ABMSGSoFMrYAG5kABwGnABIrA70ACLYAHwO9AAK2ACNOKgYyA70ADbgAKbIAL7gANToEGQS5ADsBADoFGQW5AEEBAJkAahkFuQBHAQDAAA06BhkGtgBLOgcZB7YAT5kABqf/2ywtBL0AAlkDGQdTtgBSOgiyAFYZBxkIxwAIElynAAgZCLYAXroAYQAAtgBlpwAaOgiyAFYZBxkItgBttgBxugB0AAC2AGWn/5KxAAEAhgCyALUAawACAHgAAABCABAAAAAJAAcACgAOAAsAHwAMACQADQBDAA4AVQAPAHQAEAB7ABEAhgATAJYAFACyABcAtQAVALcAFgDMABgAzwAZAHsAAACgAAoH/QArBwAIBwAUTgcAAv4AGwcAAgcAPAcAQv0AJwcADQcADf8AHgAJBwB8BwAIBwAUBwACBwA8BwBCBwANBwANBwACAAIHAGYHAA3/AAQACQcAfAcACAcAFAcAAgcAPAcAQgcADQcADQcAAgADBwBmBwANBwAN/wAKAAgHAHwHAAgHABQHAAIHADwHAEIHAA0HAA0AAQcAa/kAFvoAAgB+AAAABAABAH8AAwCBAAAAAgCCAIMAAAAOAAIAhAABAIoAhAABAIwAjgAAAAoAAQCPAJEAkwAZ"
 
 
 def query_pzopt_java_defaults(pz_dir, keys):
@@ -3673,12 +4259,33 @@ def query_pzopt_java_defaults(pz_dir, keys):
         if os.path.exists(extra) and extra not in cp_items:
             cp_items.append(extra)
 
+    probe_bytes = b""
+    if PZOPT_PROBE_B64:
+        try:
+            raw_b = base64.b64decode(PZOPT_PROBE_B64)
+            if len(raw_b) >= 256 and raw_b[:4] == b"\xCA\xFE\xBA\xBE":
+                probe_bytes = raw_b
+        except Exception:
+            pass
+    if not probe_bytes:
+        probe_src = get_resource_path("PzoptProbe.class")
+        if probe_src and os.path.isfile(probe_src) and os.path.getsize(probe_src) >= 256:
+            try:
+                with open(probe_src, "rb") as pf:
+                    raw_b = pf.read()
+                if raw_b[:4] == b"\xCA\xFE\xBA\xBE":
+                    probe_bytes = raw_b
+            except Exception:
+                pass
+    if not probe_bytes:
+        return None
+
     try:
         with tempfile.TemporaryDirectory(prefix="pzopt_probe_") as tmp_dir:
             probe_path = os.path.join(tmp_dir, "PzoptProbe.class")
             keys_path = os.path.join(tmp_dir, "keys.txt")
             with open(probe_path, "wb") as pf:
-                pf.write(base64.b64decode(PZOPT_PROBE_CLASS_B64))
+                pf.write(probe_bytes)
             with open(keys_path, "w", encoding="utf-8") as kf:
                 kf.write("\n".join(sorted(set(keys))) + "\n")
 
@@ -3686,11 +4293,17 @@ def query_pzopt_java_defaults(pz_dir, keys):
             env = os.environ.copy()
             jre_bin = os.path.dirname(java_exe)
             env["PATH"] = jre_bin + os.pathsep + pz_dir + os.pathsep + env.get("PATH", "")
+            lib_path = ";".join([
+                pz_dir,
+                os.path.join(pz_dir, "natives"),
+                os.path.join(pz_dir, "natives", "win64"),
+                jre_bin,
+            ])
 
             res = subprocess.run(
                 [
                     java_exe,
-                    f"-Djava.library.path={pz_dir};{os.path.join(pz_dir, 'natives')}",
+                    f"-Djava.library.path={lib_path}",
                     "-cp", cp_str,
                     "PzoptProbe",
                     "pzopt.Config",
@@ -3854,33 +4467,32 @@ def apply_pzopt_recommended_preset(specs=None, cfg=None, force_reset=False):
         except Exception:
             pass
 
-    if force_reset or not opt_exists:
+    existing = _read_pzopt_ini_dict(opt_path) if opt_exists else {}
+    if force_reset or not opt_exists or len(existing) > 100:
         final_settings = filter_pzopt_settings_for_build(pz_dir, raw_settings)
         header_tag = preset_id
         mode_note = f"1:1 filtered, {len(final_settings)} non-default keys"
         ret_note = f"{len(final_settings)} ключей без дефолтов"
     else:
-        existing = _read_pzopt_ini_dict(opt_path)
         final_settings = dict(existing)
-        force_keys = {"chunkGridWidth", "chunkGridFollowView"}
-        if bool((cfg or {}).get("pzopt_fsr1", False)):
-            force_keys.update({
-                "enhancementsEnabled", "upscaler", "upscalerQuality",
-                "dynRes", "dynResMinPct", "upscalerObjectMv", "dlssWaterCurrent",
-                "perPixelLighting", "voxelLighting", "torchShadows", "sunShadows",
-                "ambientOcclusion", "godRays", "waterReflections",
-            })
-        if bool((cfg or {}).get("ultra_stability", False)):
-            force_keys.update({
-                "soundTickHz", "audioLimiter", "luaTickHz", "zombieLodMin3d",
-                "zombieSimLodTiles", "zombieRateFloor", "zombieRateFloorHz",
-                "weatherFxScalePct", "uiHoverHz",
-            })
-        for fk in ("chunkGridWidth", "chunkGridFollowView"):
-            if fk not in raw_settings:
-                final_settings.pop(fk, None)
+        managed_keys = {
+            "chunkGridWidth", "chunkGridFollowView",
+            "windSpriteSway", "vblankLock", "presentPacing",
+            "enhancementsEnabled", "upscaler", "upscalerQuality",
+            "dynRes", "dynResMinPct", "upscalerObjectMv", "dlssWaterCurrent",
+            "perPixelLighting", "voxelLighting", "torchShadows", "sunShadows",
+            "ambientOcclusion", "godRays", "waterReflections",
+            "frameThreads", "soundTickHz", "audioLimiter",
+            "bakeFrameBudget", "bakeBudget", "lightingBudget",
+            "treeBakeMaxChunksPerSec", "luaTickHz", "renderChunkTopUp",
+            "zombieLodMin3d", "zombieSimLodTiles", "zombieRateFloor",
+            "zombieRateFloorHz", "weatherFxScalePct", "uiHoverHz", "loops",
+        }
+        for mk in managed_keys:
+            if mk not in raw_settings:
+                final_settings.pop(mk, None)
         for k, v in raw_settings.items():
-            if _is_pzopt_user_freedom_key(k) and k not in force_keys:
+            if _is_pzopt_user_freedom_key(k) and k not in managed_keys:
                 continue
             final_settings[k] = v
         # Фильтруем итоговый словарь один раз (убираем дефолты и лишние ключи из existing)
@@ -3892,10 +4504,14 @@ def apply_pzopt_recommended_preset(specs=None, cfg=None, force_reset=False):
     # Пишем эталон в pzopt-presets.ini строго из final_settings — оба файла совпадают 1:1
     write_pzopt_presets_ini(specs, cfg, settings=final_settings, preset_id=preset_id)
 
+    opt_entries = dict(final_settings)
+    if opt_entries.get("chunkGridWidth") in ("7", "9"):
+        opt_entries["lowEndGridConverted"] = "true"
+
     lines = [
         f"# Preset: {header_tag}",
         f"# Auto-configured by HATElove_optimizator ({mode_note})",
-    ] + [f"{k}={final_settings[k]}" for k in sorted(final_settings)]
+    ] + [f"{k}={opt_entries[k]}" for k in sorted(opt_entries)]
 
     with open(opt_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -4568,9 +5184,7 @@ def install_zombiebuddy(pz_dir, stage_cb=None, prefer_github=False):
         vm_args = data.get("vmArgs", [])
         if "-agentlib:zbNative" not in vm_args:
             vm_args.insert(0, "-agentlib:zbNative")
-            if PZOPT_AGENT_ARG in vm_args:
-                vm_args = [PZOPT_AGENT_ARG] + [a for a in vm_args if a != PZOPT_AGENT_ARG]
-            data["vmArgs"] = vm_args
+            data["vmArgs"] = _order_java_agents(vm_args, pz_dir)
             with open(json_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
     except Exception as e:
@@ -4745,47 +5359,96 @@ def find_existing_desktop_shortcut(cfg=None):
 
 
 def create_desktop_shortcut():
-    """Создаёт ярлык HATElove_optimizator на Рабочем столе через WScript.Shell (PowerShell, скрытое окно)."""
+    """Создаёт ярлык HATElove_optimizator на Рабочем столе нативно через Windows Shell COM (IShellLinkW)."""
+    import uuid
+
     shortcut_path = get_default_shortcut_path()
-    is_frozen = getattr(sys, "frozen", False)
-    target = os.path.abspath(sys.executable)
-    args = "" if is_frozen else f'"{os.path.abspath(__file__)}"'
+    target = get_app_exe_path() if IS_COMPILED else os.path.abspath(sys.executable)
+    args = "" if IS_COMPILED else f'"{os.path.abspath(__file__)}"'
     ico_path = os.path.join(APP_DIR, "app.ico")
-    if is_frozen:
-        icon_loc = f"{target},0"
+    if IS_COMPILED:
+        icon_path = target
     elif os.path.isfile(ico_path):
-        icon_loc = ico_path
+        icon_path = ico_path
     else:
-        icon_loc = ""
+        icon_path = ""
 
-    def _ps_esc(s):
-        return str(s).replace("'", "''")
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", ctypes.c_ulong),
+            ("Data2", ctypes.c_ushort),
+            ("Data3", ctypes.c_ushort),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
 
-    ps_lines = [
-        "$ErrorActionPreference = 'Stop'",
-        "$ws = New-Object -ComObject WScript.Shell",
-        f"$sc = $ws.CreateShortcut('{_ps_esc(shortcut_path)}')",
-        f"$sc.TargetPath = '{_ps_esc(target)}'",
-        f"$sc.WorkingDirectory = '{_ps_esc(APP_DIR)}'",
-        "$sc.Description = 'HATElove_optimizator для Project Zomboid'",
+    def _guid(s):
+        return _GUID.from_buffer_copy(uuid.UUID(s).bytes_le)
+
+    def _com_call(ptr, idx, restype, *arg_specs):
+        vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        fn = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *[t for t, _ in arg_specs])(vtbl[idx])
+        return fn(ptr, *[v for _, v in arg_specs])
+
+    ole32 = ctypes.windll.ole32
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.POINTER(_GUID), ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
     ]
-    if args:
-        ps_lines.append(f"$sc.Arguments = '{_ps_esc(args)}'")
-    if icon_loc:
-        ps_lines.append(f"$sc.IconLocation = '{_ps_esc(icon_loc)}'")
-    ps_lines.append("$sc.Save()")
+    ole32.CoCreateInstance.restype = ctypes.c_long
 
+    hr_init = ole32.CoInitializeEx(None, 0x2)
+    need_uninit = hr_init in (0, 1)
+    sl_ptr = ctypes.c_void_p()
+    pf_ptr = ctypes.c_void_p()
     try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "; ".join(ps_lines)],
-            capture_output=True, text=True, timeout=10, creationflags=CREATE_NO_WINDOW
+        clsid_sl = _guid("{00021401-0000-0000-C000-000000000046}")
+        iid_slw = _guid("{000214F9-0000-0000-C000-000000000046}")
+        iid_pf = _guid("{0000010B-0000-0000-C000-000000000046}")
+
+        hr = ole32.CoCreateInstance(ctypes.byref(clsid_sl), None, 1, ctypes.byref(iid_slw), ctypes.byref(sl_ptr))
+        if hr != 0 or not sl_ptr.value:
+            return False, f"CoCreateInstance error: 0x{hr & 0xFFFFFFFF:08X}"
+
+        _com_call(sl_ptr, 20, ctypes.c_long, (wintypes.LPCWSTR, target))
+        _com_call(sl_ptr, 9, ctypes.c_long, (wintypes.LPCWSTR, APP_DIR))
+        _com_call(sl_ptr, 7, ctypes.c_long, (wintypes.LPCWSTR, "HATElove_optimizator для Project Zomboid"))
+        if args:
+            _com_call(sl_ptr, 11, ctypes.c_long, (wintypes.LPCWSTR, args))
+        if icon_path:
+            _com_call(sl_ptr, 17, ctypes.c_long, (wintypes.LPCWSTR, icon_path), (ctypes.c_int, 0))
+
+        hr = _com_call(
+            sl_ptr, 0, ctypes.c_long,
+            (ctypes.POINTER(_GUID), ctypes.byref(iid_pf)),
+            (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(pf_ptr)),
         )
-        if res.returncode == 0 and os.path.isfile(shortcut_path):
+        if hr != 0 or not pf_ptr.value:
+            return False, f"QueryInterface(IPersistFile) error: 0x{hr & 0xFFFFFFFF:08X}"
+
+        hr = _com_call(pf_ptr, 6, ctypes.c_long, (wintypes.LPCWSTR, shortcut_path), (wintypes.BOOL, True))
+        if hr == 0 and os.path.isfile(shortcut_path):
             return True, shortcut_path
-        err = (res.stderr or res.stdout or "ошибка PowerShell").strip()
-        return False, err
+        return False, f"IPersistFile.Save error: 0x{hr & 0xFFFFFFFF:08X}"
     except Exception as e:
         return False, str(e)
+    finally:
+        if pf_ptr.value:
+            try:
+                _com_call(pf_ptr, 2, ctypes.c_ulong)
+            except Exception:
+                pass
+        if sl_ptr.value:
+            try:
+                _com_call(sl_ptr, 2, ctypes.c_ulong)
+            except Exception:
+                pass
+        if need_uninit:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
 
 
 def remove_desktop_shortcut(cfg=None):
@@ -4914,12 +5577,220 @@ def has_java_agents_in_json(pz_dir):
         for a in vm_args:
             if a == PZOPT_AGENT_ARG or "pzopt-agent" in a:
                 found.append("PZ_Optimization")
+            elif a == HATELOVE_AGENT_ARG or "hatelove-agent" in str(a).lower():
+                found.append("HATElove_Agent")
             elif a == "-agentlib:zbNative":
                 found.append("ZombieBuddy")
     except Exception:
         pass
     return found
 
+
+def _read_reg_value_safe(root, subkey, val_name):
+    """Читает значение из реестра: возвращает (exists, value, reg_type)."""
+    try:
+        with winreg.OpenKey(root, subkey) as k:
+            val, rtype = winreg.QueryValueEx(k, val_name)
+            return True, val, rtype
+    except Exception:
+        return False, None, None
+
+
+def _reg_escape(s):
+    return str(s).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def create_autotune_rollback_bundle(pz_dir, force_overwrite=False, stage_cb=None):
+    """
+    Сохраняет исходное состояние файлов и реестра в APP_DIR\\rollback_backup
+    и создаёт автономный Откат_автонастройки.bat + restore_registry.reg.
+    Повторный вызов не перезаписывает уже существующий снимок.
+    """
+    def _emit(txt):
+        if callable(stage_cb):
+            try:
+                stage_cb(txt)
+            except Exception:
+                pass
+
+    _emit("Этап 1/4: Проверка существующей резервной копии...")
+    pz_norm = os.path.normpath(pz_dir) if pz_dir else ""
+    if not pz_norm or not os.path.isdir(pz_norm):
+        return False, "Папка игры не указана."
+
+    backup_dir = os.path.join(APP_DIR, "rollback_backup")
+    flag_file = os.path.join(backup_dir, "snapshot.ok")
+    reg_file = os.path.join(backup_dir, "restore_registry.reg")
+    bat_path = os.path.join(APP_DIR, "Откат_автонастройки.bat")
+
+    if not force_overwrite and os.path.isfile(flag_file) and os.path.isfile(bat_path):
+        _emit("Резервная копия уже существует — переходим к автонастройке...")
+        return True, bat_path
+
+    if os.path.isdir(backup_dir):
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    os.makedirs(backup_dir, exist_ok=True)
+
+    _emit("Этап 1/4: Копирование конфигов игры (options.ini, ProjectZomboid64.json)...")
+    # 1. Резервные копии файлов игры, конфигов и config.json
+    tracked_files = [
+        ("options.ini", OPTIONS_PATH),
+        ("ProjectZomboid64.json", os.path.join(pz_norm, "ProjectZomboid64.json")),
+        ("mods_default.txt", os.path.join(ZOMBOID_USER_DIR, "mods", "default.txt")),
+        ("pzopt-presets.ini", os.path.join(ZOMBOID_USER_DIR, "Lua", "pzopt-presets.ini")),
+        ("viewpoint-live.properties", os.path.join(ZOMBOID_USER_DIR, "viewpoint-live.properties")),
+        ("viewpoint-frame-caps.properties", os.path.join(ZOMBOID_USER_DIR, "viewpoint-frame-caps.properties")),
+        ("config.json", CONFIG_PATH),
+    ]
+
+    file_restore_lines = []
+    for bk_name, target_path in tracked_files:
+        bk_file = os.path.join(backup_dir, bk_name)
+        if os.path.isfile(target_path):
+            shutil.copy2(target_path, bk_file)
+            parent_dir = os.path.dirname(target_path)
+            file_restore_lines.append(f'if not exist "{parent_dir}" mkdir "{parent_dir}"')
+            file_restore_lines.append(f'copy /y "%BK%\\{bk_name}" "{target_path}" >nul')
+        else:
+            file_restore_lines.append(f'if exist "{target_path}" del /q "{target_path}" >nul 2>&1')
+
+    _emit("Этап 2/4: Сохранение папки Zomboid\pzopt и списка модов...")
+    # 2. Резервная копия папки Zomboid\pzopt
+    user_pzopt_dir = os.path.join(ZOMBOID_USER_DIR, "pzopt")
+    bk_user_pzopt = os.path.join(backup_dir, "user_pzopt")
+    if os.path.isdir(user_pzopt_dir):
+        shutil.copytree(user_pzopt_dir, bk_user_pzopt, dirs_exist_ok=True)
+        pzopt_user_restore = [
+            f'if exist "{user_pzopt_dir}" rmdir /s /q "{user_pzopt_dir}"',
+            f'xcopy "%BK%\\user_pzopt" "{user_pzopt_dir}\\" /e /i /h /y >nul',
+        ]
+    else:
+        pzopt_user_restore = [
+            f'if exist "{user_pzopt_dir}" rmdir /s /q "{user_pzopt_dir}"',
+        ]
+
+    # 3. Фиксируем, стояли ли моды движка ДО автонастройки
+    had_pzopt = is_pzopt_present(pz_norm)
+    had_zb = is_zombiebuddy_present(pz_norm)
+    had_hl_agent = is_hatelove_agent_present(pz_norm)
+
+    _emit("Этап 3/4: Экспорт исходных параметров реестра Windows...")
+    # 4. Формируем стандартный .reg файл (UTF-16 LE) для восстановления реестра
+    pz_exe = os.path.join(pz_norm, "ProjectZomboid64.exe")
+    reg_groups = [
+        (r"Software\Microsoft\DirectX\UserGpuPreferences", [pz_exe, "DirectXUserGlobalSettings"]),
+        (r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers", [pz_exe]),
+        (r"System\GameConfigStore", ["GameDVR_Enabled"]),
+        (r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR", ["AppCaptureEnabled"]),
+    ]
+
+    reg_lines = ["Windows Registry Editor Version 5.00", ""]
+    for subkey, value_names in reg_groups:
+        reg_lines.append(f"[HKEY_CURRENT_USER\\{subkey}]")
+        for vname in value_names:
+            esc_name = _reg_escape(vname)
+            exists, val, rtype = _read_reg_value_safe(winreg.HKEY_CURRENT_USER, subkey, vname)
+            if exists:
+                if rtype == winreg.REG_DWORD:
+                    reg_lines.append(f'"{esc_name}"=dword:{int(val) & 0xFFFFFFFF:08x}')
+                else:
+                    reg_lines.append(f'"{esc_name}"="{_reg_escape(val)}"')
+            else:
+                reg_lines.append(f'"{esc_name}"=-')
+        reg_lines.append("")
+
+    with open(reg_file, "w", encoding="utf-16", newline="") as rf:
+        rf.write("\r\n".join(reg_lines) + "\r\n")
+
+    _emit("Этап 4/4: Создание скрипта Откат_автонастройки.bat...")
+    # 5. Минимальный и прозрачный Откат_автонастройки.bat
+    bat_lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "setlocal EnableExtensions",
+        "title Откат автонастройки HATElove_optimizator",
+        'set "BK=%~dp0rollback_backup"',
+        f'set "PZ_DIR={pz_norm}"',
+        "",
+        "echo ============================================================",
+        "echo   Откат настроек до состояния перед Автонастройкой",
+        f"echo   Дата резервной копии: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        "echo ============================================================",
+        "echo.",
+        'if not exist "%BK%\\snapshot.ok" (',
+        "  echo [ОШИБКА] Папка rollback_backup не найдена рядом с этим файлом.",
+        "  pause",
+        "  exit /b 1",
+        ")",
+        "",
+        "echo Перед откатом убедитесь, что Project Zomboid полностью закрыт.",
+        'set /p "ANS=Введите Y для восстановления настроек или Enter для отмены: "',
+        'if /I not "%ANS%"=="Y" exit /b 0',
+        "",
+        "echo.",
+        "echo [1/3] Восстановление файлов игры и конфигов...",
+    ]
+    bat_lines.extend(file_restore_lines)
+    bat_lines.extend(pzopt_user_restore)
+
+    bat_lines.append("")
+    bat_lines.append("echo [2/3] Очистка модов, установленных автонастройкой...")
+    if not had_pzopt:
+        bat_lines.extend([
+            'if exist "%PZ_DIR%\\pzopt-installed.txt" (',
+            '  for /f "usebackq eol=# tokens=1 delims= " %%A in ("%PZ_DIR%\\pzopt-installed.txt") do call :del_rel "%%A"',
+            '  del /q "%PZ_DIR%\\pzopt-installed.txt" >nul 2>&1',
+            ")",
+            'if exist "%PZ_DIR%\\pzopt-files.txt" del /q "%PZ_DIR%\\pzopt-files.txt" >nul 2>&1',
+            'if exist "%PZ_DIR%\\pzopt" rmdir /s /q "%PZ_DIR%\\pzopt"',
+        ])
+    else:
+        bat_lines.append("echo   PZ_Optimization уже был установлен до автонастройки — оставлен.")
+
+    if not had_zb:
+        bat_lines.extend([
+            'if exist "%PZ_DIR%\\ZombieBuddy.jar" del /q "%PZ_DIR%\\ZombieBuddy.jar" >nul 2>&1',
+            'if exist "%PZ_DIR%\\zbNative.dll" del /q "%PZ_DIR%\\zbNative.dll" >nul 2>&1',
+            'if exist "%PZ_DIR%\\zombiebuddy-version.txt" del /q "%PZ_DIR%\\zombiebuddy-version.txt" >nul 2>&1',
+        ])
+    else:
+        bat_lines.append("echo   ZombieBuddy уже был установлен до автонастройки — оставлен.")
+
+    if not had_hl_agent:
+        bat_lines.append('if exist "%PZ_DIR%\\hatelove" rmdir /s /q "%PZ_DIR%\\hatelove"')
+    else:
+        bat_lines.append("echo   HATElove Agent уже был установлен до автонастройки — оставлен.")
+
+    bat_lines.extend([
+        "",
+        "echo [3/3] Восстановление параметров реестра Windows...",
+        "echo Подтвердите импорт restore_registry.reg в появившемся окне Windows.",
+        'if exist "%BK%\\restore_registry.reg" start "" /wait "%BK%\\restore_registry.reg"',
+        "",
+        "echo.",
+        "echo Готово! Настройки возвращены к состоянию до автонастройки.",
+        "echo Если вы добавляли строку в Steam (Свойства -^> Параметры запуска) — очистите её вручную.",
+        "echo Если менялся профиль NVIDIA — при необходимости нажмите 'Восстановить' в Панели NVIDIA.",
+        "echo.",
+        "pause",
+        "exit /b 0",
+        "",
+        ":del_rel",
+        "setlocal EnableDelayedExpansion",
+        'set "REL=%~1"',
+        'set "REL=!REL:/=\\!"',
+        'if exist "%PZ_DIR%\\!REL!" del /q "%PZ_DIR%\\!REL!" >nul 2>&1',
+        "endlocal",
+        "goto :eof",
+    ])
+
+    with open(bat_path, "wb") as f:
+        f.write(("\r\n".join(bat_lines) + "\r\n").encode("utf-8"))
+
+    with open(flag_file, "w", encoding="utf-8") as f:
+        f.write(f"created={time.strftime('%Y-%m-%d %H:%M:%S')}\npz_dir={pz_norm}\n")
+
+    return True, bat_path
 
 def create_run_pz_clean_bat(target_dir, pz_dir):
     """Создаёт run_pz_clean.bat, который добавляет jre64\bin в PATH и запускает игру без HATElove_optimizator."""
@@ -4945,7 +5816,7 @@ def create_run_pz_clean_bat(target_dir, pz_dir):
         'if not "%EC%"=="0" (\r\n'
         "  echo.\r\n"
         "  echo [ERROR] ProjectZomboid64.exe exited with code %EC%\r\n"
-        "  powershell -NoProfile -Command \"$z=Join-Path $env:USERPROFILE 'Zomboid'; foreach($f in @('console.txt','pzopt\\agent.log')){ $p=Join-Path $z $f; if(Test-Path $p){ Write-Host ('--- '+$f+' ---') -ForegroundColor Yellow; Get-Content $p -Tail 15 } }\"\r\n"
+        '  echo Check logs: %USERPROFILE%\\Zomboid\\console.txt and %USERPROFILE%\\Zomboid\\pzopt\\agent.log\r\n'
         "  pause\r\n"
         ")\r\n"
         "endlocal\r\n"
@@ -5004,7 +5875,7 @@ def execute_full_restore(pz_dir, cfg, opts, stage_cb=None):
     report = []
 
     if opts.get("restore_backups"):
-        _emit("1/6: Восстановление options.ini, ProjectZomboid64.json и системных твиков...")
+        _emit("1/7: Восстановление options.ini, ProjectZomboid64.json и системных твиков...")
         opt_bak = _find_latest_backup(OPTIONS_PATH)
         if opt_bak:
             shutil.copy2(opt_bak, OPTIONS_PATH)
@@ -5035,6 +5906,13 @@ def execute_full_restore(pz_dir, cfg, opts, stage_cb=None):
                         data["classpath"] = [c for c in data.get("classpath", []) if c != "."]
                     if opts.get("remove_viewpoint_zb"):
                         data["vmArgs"] = [a for a in data["vmArgs"] if a != "-agentlib:zbNative"]
+                    if opts.get("remove_hatelove_agent"):
+                        data["vmArgs"] = [
+                            a for a in data["vmArgs"]
+                            if a != HATELOVE_AGENT_ARG
+                            and "hatelove-agent.jar" not in str(a).lower()
+                            and not str(a).startswith("-Dhatelove.")
+                        ]
                     with open(jvm_path, "w", encoding="utf-8") as f:
                         json.dump(data, f, indent=4)
                     report.append("✓ Очищены добавленные JVM-флаги в ProjectZomboid64.json")
@@ -5053,13 +5931,18 @@ def execute_full_restore(pz_dir, cfg, opts, stage_cb=None):
         report.append("✓ Системные твики (FSO, Game DVR, приоритеты, профиль NVIDIA) сброшены")
 
     if opts.get("remove_pzopt"):
-        _emit("2/6: Удаление PZ_Optimization и конфигов мода...")
+        _emit("2/7: Удаление PZ_Optimization и конфигов мода...")
         _, msg = remove_pz_optimization(pz_dir, silent=True)
         report.append(f"✓ PZ_Optimization: {msg}")
         report.append("✓ В Lua\\pzopt-presets.ini удалена только секция [HATELOVE_OPTIMIZATION]")
 
+    if opts.get("remove_hatelove_agent"):
+        _emit("3/7: Удаление HATElove Client Agent (hatelove-agent.jar, лог и кэш)...")
+        ok_hl, msg_hl = remove_hatelove_agent(pz_dir, clear_cache=True)
+        report.append(f"{'✓' if ok_hl else '⚠'} HATElove Agent: {msg_hl}")
+
     if opts.get("remove_viewpoint_zb"):
-        _emit("3/6: Восстановление Viewpoint и удаление ZombieBuddy...")
+        _emit("4/7: Восстановление Viewpoint и удаление ZombieBuddy...")
         vp_rest = restore_viewpoint_backup_files(delete_bak=True)
         ok_zb, msg_zb = remove_zombiebuddy(pz_dir)
         if vp_rest:
@@ -5069,7 +5952,7 @@ def execute_full_restore(pz_dir, cfg, opts, stage_cb=None):
         report.append(f"{'✓' if ok_zb else '⚠'} ZombieBuddy: {msg_zb}")
 
     if opts.get("remove_reshade"):
-        _emit("4/6: Удаление ReShade и Valentin_Shader.ini...")
+        _emit("5/7: Удаление ReShade и Valentin_Shader.ini...")
         r_list = remove_reshade_files(pz_dir)
         if r_list:
             report.append(f"✓ ReShade очищен: {', '.join(r_list)}")
@@ -5077,7 +5960,7 @@ def execute_full_restore(pz_dir, cfg, opts, stage_cb=None):
             report.append("• ReShade: файлы не найдены")
 
     if opts.get("clean_steam"):
-        _emit("5/6: Очистка параметров запуска Steam (localconfig.vdf)...")
+        _emit("6/7: Очистка параметров запуска Steam (localconfig.vdf)...")
         vdfs = clean_steam_launch_options()
         if vdfs:
             report.append(f"✓ Параметры запуска Steam очищены ({len(vdfs)} файл., бэкап .vdf.bak создан)")
@@ -5085,7 +5968,7 @@ def execute_full_restore(pz_dir, cfg, opts, stage_cb=None):
             report.append("• Steam LaunchOptions: упоминание HATElove_optimizator не найдено")
 
     if opts.get("remove_shortcut"):
-        _emit("6/6: Удаление ярлыка с Рабочего стола...")
+        _emit("7/7: Удаление ярлыка с Рабочего стола...")
         if remove_desktop_shortcut(cfg):
             cfg["desktop_shortcut_path"] = ""
             save_config(cfg)
@@ -5120,15 +6003,29 @@ def remove_zombiebuddy(pz_dir):
             with open(json_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             vm_args = [a for a in data.get("vmArgs", []) if a != "-agentlib:zbNative"]
-            if PZOPT_AGENT_ARG in vm_args:
-                vm_args = [PZOPT_AGENT_ARG] + [a for a in vm_args if a != PZOPT_AGENT_ARG]
+            vm_args = _order_java_agents(vm_args, pz_dir)
             data["vmArgs"] = vm_args
             with open(json_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
         except Exception as e:
             return False, f"Ошибка при очистке ProjectZomboid64.json: {e}"
 
-    return True, "ZombieBuddy отключён и удалён из папки игры."
+    default_txt = os.path.join(ZOMBOID_USER_DIR, "mods", "default.txt")
+    if os.path.isfile(default_txt):
+        try:
+            with open(default_txt, "r", encoding="utf-8", errors="ignore") as f:
+                lines = f.read().splitlines()
+            cleaned = [
+                ln for ln in lines
+                if not re.search(r"^\s*mod\s*=\s*\\?(ZombieBuddy|Viewpoint|ProjectViewpoint)\s*,?\s*$", ln, re.IGNORECASE)
+            ]
+            if len(cleaned) != len(lines):
+                with open(default_txt, "w", encoding="utf-8") as f:
+                    f.write("\n".join(cleaned) + "\n")
+        except Exception:
+            pass
+
+    return True, "ZombieBuddy отключён и удалён из папки игры и списка модов."
 
 
 def analyze_perf_log():
@@ -5146,34 +6043,62 @@ def analyze_perf_log():
     cores = [float(r.get("max_core_pct", 0) or 0) for r in rows]
     rams = [float(r.get("pz_ram_gb", 0) or 0) for r in rows]
     disks = [float(r.get("disk_read_mb", 0) or 0) for r in rows]
+    vrams_used = [int(float(r["vram_used_mb"])) for r in rows if r.get("vram_used_mb") not in (None, "", "-1", "N/A")]
+    vrams_free = [int(float(r["vram_free_mb"])) for r in rows if r.get("vram_free_mb") not in (None, "", "-1", "N/A")]
+    direct_rams = [int(float(r["direct_ram_mb"])) for r in rows if r.get("direct_ram_mb") not in (None, "", "-1", "N/A")]
 
     spikes = [r for r in rows if (r.get("reason") or "OK") != "OK"]
     c_core = sum(1 for r in spikes if "CORE_100%" in r["reason"])
     c_disk = sum(1 for r in spikes if "DISK_IO" in r["reason"])
     c_gc = sum(1 for r in spikes if "GC_RAM_SPIKE" in r["reason"])
     c_bg = sum(1 for r in spikes if "BG_LAG" in r["reason"])
+    c_vram = sum(1 for r in spikes if "VRAM_SPIKE" in r["reason"])
+    c_dram = sum(1 for r in spikes if "DIRECT_RAM_HIGH" in r["reason"])
 
     out = [
         f"Анализ perf_log.csv ({len(rows)} сек замеров):",
         f"  • Пик 1 ядра CPU : средн. {sum(cores)/len(cores):.1f}% | макс. {max(cores):.1f}%",
         f"  • Память PZ (RSS) : средн. {sum(rams)/len(rams):.2f} ГБ | макс. {max(rams):.2f} ГБ",
         f"  • Чтение с диска  : макс. {max(disks):.1f} МБ/с",
-        f"  • Секунд с аномалиями: {len(spikes)} из {len(rows)}",
     ]
+    if vrams_used:
+        min_f = f" | мин. своб. {min(vrams_free)} МБ" if vrams_free else ""
+        out.append(f"  • Видеопамять VRAM: средн. {sum(vrams_used)//len(vrams_used)} МБ | пик {max(vrams_used)} МБ{min_f}")
+    if direct_rams:
+        out.append(f"  • Direct RAM (Off-Heap): пик {max(direct_rams)} МБ")
+    out.append(f"  • Секунд с аномалиями: {len(spikes)} из {len(rows)}")
+
     if spikes:
         out.append(f"    - Упор в 1 поток CPU (>=92%) : {c_core} с")
         out.append(f"    - Подгрузка чанков с диска   : {c_disk} с")
         out.append(f"    - Скачки памяти / Java GC    : {c_gc} с")
         out.append(f"    - Фоновые лаги / планировщик : {c_bg} с")
+        if c_vram:
+            out.append(f"    - Нехватка / скачок VRAM     : {c_vram} с")
+        if c_dram:
+            out.append(f"    - Высокий Direct RAM         : {c_dram} с")
         out.append("\nТоп-5 моментов просадок:")
         ranked = sorted(spikes, key=lambda x: (float(x.get("max_core_pct", 0) or 0), float(x.get("ram_delta_mb", 0) or 0)), reverse=True)[:5]
         for r in ranked:
+            v_str = f", VRAM {r.get('vram_used_mb')} МБ" if r.get("vram_used_mb") not in (None, "", "-1", "N/A") else ""
             out.append(
                 f"  [{r.get('timestamp', '').split(' ')[-1]}] {r.get('reason')} "
-                f"(ядро {r.get('max_core_pct')}%, ΔОЗУ {r.get('ram_delta_mb')} МБ, диск {r.get('disk_read_mb')} МБ/с)"
+                f"(ядро {r.get('max_core_pct')}%, ΔОЗУ {r.get('ram_delta_mb')} МБ, диск {r.get('disk_read_mb')} МБ/с{v_str})"
             )
     else:
-        out.append("  • Аномалий CPU/диска/памяти не зафиксировано — если есть микрорывки, причина в V-Sync / свет / моды Lua.")
+        out.append("  • Аномалий CPU/диска/памяти/VRAM не зафиксировано — если есть микрорывки, причина в V-Sync / свет / моды Lua.")
+
+    tele = read_hatelove_telemetry(max_age_sec=None)
+    if tele:
+        out.append("\nПоследний снимок HATElove Agent (чёрный ящик 1%-low):")
+        out.append(
+            f"  • VRAM Steady: {tele.get('vram_steady_mode', '?')} | Датчик: {tele.get('vram_sensor', '?')} "
+            f"| Сжато текстур: {tele.get('compressed_tex_count', 0)} (экономия {tele.get('saved_vram_mb', 0)} МБ)"
+        )
+        out.append(
+            f"  • Шипы >30 мс: {tele.get('frame_spikes_count', 0)} | Последний шип: {tele.get('last_spike_ms', 0)} мс "
+            f"({tele.get('last_spike_cause', 'NONE')})"
+        )
     return "\n".join(out)
 
 
@@ -5415,6 +6340,15 @@ def quick_prelaunch_mod_update(cfg, logs, timeout=4):
         except Exception as e:
             logs.append(f"[MODS] Пропуск автообновления ZombieBuddy: {e}")
 
+    # 3. HATElove Client Agent (hatelove-agent.jar)
+    if cfg.get("hatelove_agent_enabled", True):
+        try:
+            ok_hl, hl_msg = install_or_update_hatelove_agent(pz_dir, timeout=timeout)
+            if ok_hl and ("установлен" in hl_msg or "обновлён" in hl_msg):
+                logs.append(f"[AGENT] HATElove Agent: {hl_msg}.")
+        except Exception as e:
+            logs.append(f"[AGENT] Пропуск автообновления hatelove-agent.jar: {e}")
+
 
 def run_steam_wrapper(launch_args):
     cfg = load_config()
@@ -5422,9 +6356,32 @@ def run_steam_wrapper(launch_args):
     start_ts = time.time()
     prev_power, timer_set, throttled = None, False, False
 
+    crash_state = _load_agent_crash_state()
+    bypass_hl_agent = bool(crash_state.get("bypass_next_launch", False))
+    hl_agent_active = False
+    pz_seen_ts = None
+    proc = None
+    bg_cpus = None
+
     try:
         quick_prelaunch_mod_update(cfg, logs, timeout=4)
-        _, msg = apply_jvm_patch(cfg)
+
+        pz_dir_now = str(cfg.get("pz_dir", "")).strip()
+        if pz_dir_now and is_pzopt_present(pz_dir_now) and not is_pzopt_installed_current(pz_dir_now):
+            ensure_pzopt_agent_first(pz_dir_now, enable=False)
+            logs.append("[SAFETY] Обновилась ревизия игры, свежего PZ_Optimization ещё нет — pzopt временно снят, hatelove-agent продолжает работу.")
+
+        if bypass_hl_agent:
+            logs.append("[CRASH_WATCHDOG] Предыдущий запуск завершился аварийно (<15с) — hatelove-agent временно отключён на эту сессию.")
+            crash_state["bypass_next_launch"] = False
+            _save_agent_crash_state(crash_state)
+
+        _, msg = apply_jvm_patch(cfg, bypass_hatelove_agent=bypass_hl_agent)
+        hl_agent_active = (
+            bool(cfg.get("hatelove_agent_enabled", True))
+            and (not bypass_hl_agent)
+            and is_hatelove_agent_present(pz_dir_now)
+        )
         logs.append(f"[JVM] {msg}")
         pzopt_opt_exists = os.path.isfile(os.path.join(ZOMBOID_USER_DIR, "pzopt", "options.ini"))
         if cfg.get("sync_options_on_launch", False):
@@ -5438,8 +6395,8 @@ def run_steam_wrapper(launch_args):
                     pass
             logs.append("[OPTIONS] Свободный режим: options.ini игры не перезаписывался.")
 
-        if cfg.get("force_gpu") and enforce_dedicated_gpu(cfg["pz_dir"]):
-            logs.append("[GPU] Выбрана дискретная видеокарта.")
+        if enforce_dedicated_gpu(cfg["pz_dir"], enable=cfg.get("force_gpu", True)):
+            logs.append(f"[GPU] Дискретная видеокарта: {'вкл' if cfg.get('force_gpu') else 'стандарт'}.")
         if set_disable_fso(cfg["pz_dir"], enable=cfg.get("disable_fso", False)):
             logs.append(f"[FSO] Оптимизация во весь экран: {'выкл' if cfg.get('disable_fso') else 'стандарт'}.")
         if set_win11_windowed_opt(enable=cfg.get("win11_windowed_opt", True)):
@@ -5448,12 +6405,12 @@ def run_steam_wrapper(launch_args):
             cfg.get("pz_dir", ""),
             enable=cfg.get("nv_opengl_dxgi", True),
             vsync=cfg.get("vsync", False),
+            gl_threaded=cfg.get("gl_threaded", False),
         )
         if ok_nv:
             logs.append(f"[NVIDIA] {nv_msg}.")
-        if cfg.get("disable_gamedvr"):
-            set_disable_gamedvr(True)
-            logs.append("[DVR] Xbox Game DVR отключён.")
+        set_disable_gamedvr(bool(cfg.get("disable_gamedvr", True)))
+        logs.append(f"[DVR] Xbox Game DVR: {'отключён' if cfg.get('disable_gamedvr', True) else 'стандарт'}.")
         if cfg.get("high_power"):
             prev_power = get_active_power_guid()
             set_power_guid(find_or_create_ultimate_power_guid())
@@ -5471,15 +6428,20 @@ def run_steam_wrapper(launch_args):
             except Exception:
                 pass
         enable_windows_game_mode()
+        game_cpus, bg_cpus, topo_label = (None, None, "")
+        if cfg.get("pin_cores"):
+            game_cpus, bg_cpus, topo_label = compute_smart_cpu_affinity()
         if cfg.get("throttle_browsers"):
-            cnt = set_browsers_priority(low=True)
+            cnt = set_browsers_priority(low=True, bg_cpus=bg_cpus)
             throttled = True
-            logs.append(f"[CPU+IO] Снижен приоритет фоновых браузеров: {cnt}.")
+            logs.append(f"[CPU+IO] Снижен приоритет фоновых процессов (браузеры/облака): {cnt}.")
         if cfg.get("trim_bg_ram"):
             logs.append(f"[RAM] Очищена фоновая память процессов: {trim_background_memory()}.")
 
         write_session_log(logs)
         launch_env = os.environ.copy()
+        launch_env.setdefault("SteamAppId", "108600")
+        launch_env.setdefault("SteamGameId", "108600")
         jre_bin = os.path.join(cfg.get("pz_dir", ""), "jre64", "bin")
         if os.path.isdir(jre_bin):
             launch_env["PATH"] = jre_bin + os.pathsep + launch_env.get("PATH", "")
@@ -5508,16 +6470,23 @@ def run_steam_wrapper(launch_args):
                             break
                     except Exception:
                         pass
-                if pz_proc:
+                if pz_proc or proc.poll() is not None:
                     break
                 time.sleep(1)
 
+            nonlocal pz_seen_ts
+            if pz_proc:
+                pz_seen_ts = time.time()
             boosted, tick = False, 0
             psutil.cpu_percent(interval=None)
             psutil.cpu_percent(interval=None, percpu=True)
             prev_rss = 0
             prev_read_bytes = None
             prev_ctx_inv = None
+            prev_vram_used = -1
+            last_reactive_trim_ts = 0.0
+            total_sys_ram_gb = round(psutil.virtual_memory().total / (1024 ** 3))
+            direct_soft_limit_mb = 700 if total_sys_ram_gb <= 10 else (1500 if total_sys_ram_gb <= 20 else 3000)
             prev_loop_ts = time.perf_counter()
             pz_primed = False
 
@@ -5526,7 +6495,7 @@ def run_steam_wrapper(launch_args):
                     pf.write(
                         "timestamp,elapsed_sec,total_cpu_pct,max_core_pct,pz_cpu_pct,"
                         "pz_ram_gb,ram_delta_mb,disk_read_mb,ctx_involuntary,sched_lag_ms,"
-                        "reason,gc,fps_cap,profile\n"
+                        "reason,gc,fps_cap,profile,vram_used_mb,vram_free_mb,direct_ram_mb\n"
                     )
             except Exception:
                 pass
@@ -5549,11 +6518,11 @@ def run_steam_wrapper(launch_args):
                         try:
                             pz_proc.nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
                             disable_process_power_throttling(pz_proc.pid)
-                            if cfg.get("pin_cores"):
-                                cores = psutil.cpu_count()
-                                if cores and cores > 4:
-                                    pz_proc.cpu_affinity(list(range(2, cores)))
-                            logs.append(f"[CPU] Приоритет игры повышен (PID {pz_proc.pid}).")
+                            aff_info = ""
+                            if cfg.get("pin_cores") and game_cpus:
+                                pz_proc.cpu_affinity(game_cpus)
+                                aff_info = f" | {topo_label}"
+                            logs.append(f"[CPU] Приоритет игры повышен (PID {pz_proc.pid}){aff_info}.")
                             write_session_log(logs)
                         except Exception:
                             pass
@@ -5562,9 +6531,24 @@ def run_steam_wrapper(launch_args):
                     break
 
                 if tick % 30 == 0 and tick > 0 and cfg.get("throttle_browsers"):
-                    set_browsers_priority(low=True)
+                    set_browsers_priority(low=True, bg_cpus=bg_cpus)
                 if tick % 600 == 0 and tick > 0 and cfg.get("periodic_ram_trim"):
                     trim_background_memory()
+
+                if (cfg.get("trim_bg_ram") or cfg.get("periodic_ram_trim")) and tick > 5:
+                    try:
+                        avail_bytes = psutil.virtual_memory().available
+                        now_ts = time.time()
+                        if avail_bytes < int(1.2 * (1024 ** 3)) and (now_ts - last_reactive_trim_ts) >= 60.0:
+                            trimmed_cnt = trim_background_memory()
+                            last_reactive_trim_ts = now_ts
+                            logs.append(
+                                f"[RAM] Реактивная очистка фоновой памяти: {trimmed_cnt} проц. "
+                                f"(свободно {avail_bytes / (1024 ** 3):.2f} ГБ)."
+                            )
+                            write_session_log(logs)
+                    except Exception:
+                        pass
 
                 try:
                     cpu_pct = psutil.cpu_percent(interval=None)
@@ -5605,9 +6589,23 @@ def run_steam_wrapper(launch_args):
                         except Exception:
                             pass
 
+                    tele = read_hatelove_telemetry(max_age_sec=8)
+                    vram_used_mb = int(tele.get("vram_used_mb", -1)) if tele else -1
+                    vram_free_mb = int(tele.get("vram_free_mb", -1)) if tele else -1
+                    direct_ram_mb = int(tele.get("direct_ram_mb", -1)) if tele else -1
+                    vram_delta_mb = (
+                        abs(vram_used_mb - prev_vram_used)
+                        if (vram_used_mb >= 0 and prev_vram_used >= 0) else 0
+                    )
+                    if vram_used_mb >= 0:
+                        prev_vram_used = vram_used_mb
+
                     if signals:
                         mm, ss = divmod(elapsed, 60)
-                        signals.update_text.emit(f"CPU {cpu_pct:3.0f}% (ядро {max_core:2.0f}%)  |  PZ {pz_gb:4.1f} GB  |  {mm:02d}:{ss:02d}")
+                        vram_seg = f"  |  VRAM {vram_used_mb} MB" if vram_used_mb >= 0 else ""
+                        signals.update_text.emit(
+                            f"CPU {cpu_pct:3.0f}% (ядро {max_core:2.0f}%)  |  PZ {pz_gb:4.1f} GB{vram_seg}  |  {mm:02d}:{ss:02d}"
+                        )
 
                     if pz_proc and pz_proc.is_running() and tick > 2:
                         reasons = []
@@ -5619,13 +6617,22 @@ def run_steam_wrapper(launch_args):
                             reasons.append("GC_RAM_SPIKE")
                         if sched_lag_ms >= 80.0 or ctx_inv_delta >= 15000:
                             reasons.append("BG_LAG")
+                        if (0 <= vram_free_mb < 350) or vram_delta_mb >= 250:
+                            reasons.append("VRAM_SPIKE")
+                        if direct_ram_mb >= direct_soft_limit_mb:
+                            reasons.append("DIRECT_RAM_HIGH")
                         reason_str = "+".join(reasons) if reasons else "OK"
+
+                        v_u_str = str(vram_used_mb) if vram_used_mb >= 0 else "N/A"
+                        v_f_str = str(vram_free_mb) if vram_free_mb >= 0 else "N/A"
+                        d_r_str = str(direct_ram_mb) if direct_ram_mb >= 0 else "N/A"
 
                         with open(PERF_LOG_PATH, "a", encoding="utf-8") as pf:
                             pf.write(
                                 f"{time.strftime('%Y-%m-%d %H:%M:%S')},{elapsed},{cpu_pct:.1f},{max_core:.1f},{pz_cpu:.1f},"
                                 f"{pz_gb:.2f},{ram_delta_mb:.1f},{disk_read_mb:.1f},{ctx_inv_delta},{sched_lag_ms:.0f},"
-                                f"{reason_str},{cfg.get('gc', '')},{cfg.get('fps_cap', '')},{cfg.get('fps_mode', '')}\n"
+                                f"{reason_str},{cfg.get('gc', '')},{cfg.get('fps_cap', '')},{cfg.get('fps_mode', '')},"
+                                f"{v_u_str},{v_f_str},{d_r_str}\n"
                             )
                 except Exception:
                     pass
@@ -5652,8 +6659,36 @@ def run_steam_wrapper(launch_args):
             set_browsers_priority(low=False)
         if prev_power:
             set_power_guid(prev_power)
+        if hl_agent_active and proc is not None:
+            try:
+                exit_code = proc.poll()
+                run_sec = time.time() - (pz_seen_ts or start_ts)
+                early_crash = (run_sec < 15.0) and (
+                    (exit_code is not None and exit_code != 0) or (pz_seen_ts is None)
+                )
+                if early_crash:
+                    _save_agent_crash_state({
+                        "bypass_next_launch": True,
+                        "pending_notice": True,
+                        "crash_ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "duration_sec": round(run_sec, 1),
+                        "exit_code": exit_code,
+                    })
+                    logs.append(
+                        f"[CRASH_WATCHDOG] Ранний выход игры за {run_sec:.1f} с (код {exit_code}) — "
+                        "при следующем запуске hatelove-agent будет автоматически пропущен."
+                    )
+                elif run_sec >= 20.0 and crash_state.get("pending_notice"):
+                    crash_state["pending_notice"] = False
+                    _save_agent_crash_state(crash_state)
+            except Exception:
+                pass
+
         cleanup_autoconnect_tokens()
         sync_pzopt_preset_after_game()
+        if sync_cfg_from_game_options(cfg):
+            save_config(cfg)
+            logs.append("[SYNC] Изменения из options.ini игры синхронизированы в config.json.")
         logs.append(f"[{time.strftime('%H:%M:%S')}] Игра закрыта ({int((time.time() - start_ts) // 60)} мин). Настройки восстановлены.")
         write_session_log(logs)
 
@@ -5770,6 +6805,190 @@ class CleanDialog(QDialog):
                 scr.x() + (scr.width() - self.width()) // 2,
                 scr.y() + (scr.height() - self.height()) // 2,
             )
+
+
+class AppUpdateDialog(QDialog):
+    """Окно обновления программы с полным чейнджлогом, кнопкой «Показать всё» и переходом на GitHub."""
+    def __init__(self, parent, info):
+        super().__init__(parent)
+        self.info = info or {}
+        self._expanded = False
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+
+        ver = str(self.info.get("version") or "новая версия").strip()
+        raw_notes = str(self.info.get("notes") or "").strip() or "Описание изменений не указано. Откройте страницу релиза на GitHub."
+        self.html_url = str(
+            self.info.get("html_url")
+            or f"https://github.com/{APP_GITHUB_REPO}/releases/latest"
+        ).strip()
+        self.has_dl = bool(self.info.get("download_url"))
+
+        # Делаем голые ссылки (VirusTotal, Telegram и т.д.) кликабельными в Markdown
+        md_notes = re.sub(r'(?<![(<"\'])(https?://[^\s<>"\')]+)', r'[\1](\1)', raw_notes)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+
+        self.card = QFrame()
+        self.card.setFixedWidth(540)
+        self.card.setStyleSheet(
+            f"QFrame {{ background-color: {BG_RAIL}; border: 1.5px solid {BORDER_LIGHT}; border-radius: 18px; }}"
+        )
+        shadow = QGraphicsDropShadowEffect(self.card)
+        shadow.setBlurRadius(32)
+        shadow.setOffset(0, 10)
+        shadow.setColor(QColor(0, 0, 0, 200))
+        self.card.setGraphicsEffect(shadow)
+        outer.addWidget(self.card)
+
+        lay = QVBoxLayout(self.card)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(2)
+
+        badge = QLabel("ДОСТУПНО ОБНОВЛЕНИЕ")
+        badge.setFont(QFont("Consolas", 8, QFont.Bold))
+        badge.setStyleSheet(f"color: {ACCENT_YELLOW}; letter-spacing: 1.4px; border: none; background: transparent;")
+
+        t_lbl = QLabel(f"HATElove_optimizator  v{APP_VERSION} → {ver}")
+        t_lbl.setFont(QFont("Segoe UI", 13, QFont.Bold))
+        t_lbl.setStyleSheet(f"color: {TEXT_MAIN}; border: none; background: transparent;")
+        t_lbl.setWordWrap(True)
+
+        hdr_col.addWidget(badge)
+        hdr_col.addWidget(t_lbl)
+        hdr.addLayout(hdr_col, 1)
+
+        x_btn = QPushButton("✕")
+        x_btn.setFixedSize(28, 28)
+        x_btn.setCursor(QCursor(Qt.PointingHandCursor))
+        x_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {BG_CARD}; color: {TEXT_MAIN}; border: none; border-radius: 14px; font-weight: 700; }}"
+            f"QPushButton:hover {{ background-color: {ACCENT_RED}; color: #141416; }}"
+        )
+        x_btn.clicked.connect(self.reject)
+        hdr.addWidget(x_btn, 0, Qt.AlignTop)
+        lay.addLayout(hdr)
+
+        self.notes_box = QTextBrowser()
+        self.notes_box.setOpenExternalLinks(True)
+        self.notes_box.setMarkdown(md_notes)
+        self.notes_box.setFont(QFont("Segoe UI", 9))
+        self.notes_box.setStyleSheet(
+            f"QTextBrowser {{ background-color: {BG_INPUT}; color: #E4E4E7; "
+            f"border: 1px solid {BORDER_SOFT}; border-radius: 12px; padding: 12px; }}"
+            "QScrollBar:vertical { background: transparent; width: 6px; }"
+            "QScrollBar::handle:vertical { background: rgba(255,255,255,45); border-radius: 3px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        )
+        self.notes_box.document().setDefaultStyleSheet(
+            f"a {{ color: {ACCENT_YELLOW}; text-decoration: none; }} "
+            f"h1, h2, h3 {{ color: {TEXT_MAIN}; margin-top: 6px; margin-bottom: 4px; }}"
+        )
+        self.notes_box.setFixedHeight(190)
+        lay.addWidget(self.notes_box)
+
+        # Строка быстрых действий: «Показать всё» и «Открыть на GitHub»
+        tools_row = QHBoxLayout()
+        tools_row.setSpacing(8)
+
+        self.expand_btn = QPushButton("Показать всё ▾")
+        self.expand_btn.setFixedHeight(32)
+        self.expand_btn.setCursor(QCursor(Qt.PointingHandCursor))
+        self.expand_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {BG_CARD}; color: {TEXT_MAIN}; border: 1px solid {BORDER_SOFT}; "
+            "border-radius: 9px; font-weight: 600; font-size: 11px; padding: 0 12px; }"
+            f"QPushButton:hover {{ background-color: {BG_CARD_ALT}; border: 1px solid {BORDER_LIGHT}; }}"
+        )
+        self.expand_btn.clicked.connect(self._toggle_expand)
+        is_long = (len(raw_notes) > 280) or (raw_notes.count("\n") >= 6)
+        self.expand_btn.setVisible(is_long)
+        tools_row.addWidget(self.expand_btn)
+
+        tools_row.addStretch(1)
+
+        gh_btn = QPushButton("Открыть на GitHub ↗")
+        gh_btn.setFixedHeight(32)
+        gh_btn.setCursor(QCursor(Qt.PointingHandCursor))
+        gh_btn.setStyleSheet(
+            f"QPushButton {{ background-color: rgba(96, 165, 250, 22); color: {ACCENT_BLUE}; "
+            "border: 1px solid rgba(96, 165, 250, 70); border-radius: 9px; font-weight: 700; font-size: 11px; padding: 0 12px; }"
+            "QPushButton:hover { background-color: rgba(96, 165, 250, 45); color: #FFFFFF; }"
+        )
+        gh_btn.clicked.connect(lambda: webbrowser.open(self.html_url))
+        tools_row.addWidget(gh_btn)
+        lay.addLayout(tools_row)
+
+        # Нижние основные кнопки
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+
+        later_btn = QPushButton("Позже")
+        later_btn.setFixedHeight(38)
+        later_btn.setCursor(QCursor(Qt.PointingHandCursor))
+        later_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {BG_CARD}; color: {TEXT_MAIN}; border: none; border-radius: 10px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {BG_CARD_ALT}; }}"
+        )
+        later_btn.clicked.connect(self.reject)
+        btns.addWidget(later_btn, 1)
+
+        upd_btn = QPushButton("⬇  Обновить сейчас" if self.has_dl else "Открыть релиз на GitHub")
+        upd_btn.setFixedHeight(38)
+        upd_btn.setCursor(QCursor(Qt.PointingHandCursor))
+        upd_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {ACCENT_YELLOW}; color: #141416; border: none; border-radius: 10px; font-weight: 700; }}"
+            "QPushButton:hover { background-color: #BEF264; }"
+        )
+        upd_btn.clicked.connect(self._on_primary_clicked)
+        btns.addWidget(upd_btn, 1)
+        lay.addLayout(btns)
+
+    def _on_primary_clicked(self):
+        if not self.has_dl:
+            webbrowser.open(self.html_url)
+            self.reject()
+            return
+        self.accept()
+
+    def _toggle_expand(self):
+        self._expanded = not self._expanded
+        scr = QApplication.primaryScreen().availableGeometry()
+        if self._expanded:
+            max_box_h = max(340, min(500, int(scr.height() * 0.56)))
+            self.card.setFixedWidth(min(680, int(scr.width() * 0.80)))
+            self.notes_box.setFixedHeight(max_box_h)
+            self.expand_btn.setText("Свернуть ▴")
+        else:
+            self.card.setFixedWidth(540)
+            self.notes_box.setFixedHeight(190)
+            self.expand_btn.setText("Показать всё ▾")
+        self.adjustSize()
+        self._center_window()
+
+    def _center_window(self):
+        scr = QApplication.primaryScreen().availableGeometry()
+        p = self.parentWidget()
+        if p is not None and p.isVisible():
+            geo = p.frameGeometry()
+            x = geo.x() + (geo.width() - self.width()) // 2
+            y = geo.y() + (geo.height() - self.height()) // 2
+        else:
+            x = scr.x() + (scr.width() - self.width()) // 2
+            y = scr.y() + (scr.height() - self.height()) // 2
+        x = max(scr.x() + 12, min(x, scr.x() + scr.width() - self.width() - 12))
+        y = max(scr.y() + 12, min(y, scr.y() + scr.height() - self.height() - 12))
+        self.move(x, y)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.adjustSize()
+        self._center_window()
 
 
 class ChevronComboBox(QComboBox):
@@ -6476,6 +7695,7 @@ class FullRestoreDialog(QDialog):
         has_opt_bak = bool(_find_latest_backup(OPTIONS_PATH))
         has_jvm_bak = bool(pz_dir and _find_latest_backup(os.path.join(pz_dir, "ProjectZomboid64.json")))
         has_pzo = is_pzopt_present(pz_dir) or os.path.isdir(os.path.join(ZOMBOID_USER_DIR, "pzopt"))
+        has_hl = is_hatelove_agent_present(pz_dir) or os.path.isfile(HATELOVE_AGENT_LOG_PATH)
         has_zb = is_zombiebuddy_present(pz_dir)
         has_vp_bak = any(
             "viewpoint" in fn.lower() and fn.lower().endswith(".bak")
@@ -6521,6 +7741,8 @@ class FullRestoreDialog(QDialog):
              "найдены .bak" if (has_opt_bak or has_jvm_bak) else "очистка JVM-флагов", True, True),
             ("remove_pzopt", "Удалить PZ_Optimization (агент, классы и конфиги)",
              "найдено" if has_pzo else "не найдено", has_pzo, False),
+            ("remove_hatelove_agent", "Удалить HATElove Agent (hatelove-agent.jar, лог и DXT-кэш)",
+             "найдено" if has_hl else "не найдено", has_hl, False),
             ("remove_viewpoint_zb", "Удалить Viewpoint (.bak) и ZombieBuddy",
              "найдено" if (has_zb or has_vp_bak) else "не найдено", (has_zb or has_vp_bak), False),
             ("remove_reshade", "Удалить ReShade и шейдер Valentin_Shader.ini",
@@ -6619,6 +7841,8 @@ class FullRestoreDialog(QDialog):
         rem = list(self._active_agents)
         if self.switches["remove_pzopt"].isChecked() and "PZ_Optimization" in rem:
             rem.remove("PZ_Optimization")
+        if self.switches["remove_hatelove_agent"].isChecked() and "HATElove_Agent" in rem:
+            rem.remove("HATElove_Agent")
         if self.switches["remove_viewpoint_zb"].isChecked() and "ZombieBuddy" in rem:
             rem.remove("ZombieBuddy")
         return rem
@@ -6921,7 +8145,7 @@ class MatteSwitch(QWidget):
                 self.toggled.emit(val)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and self.isEnabled():
             self._checked = not self._checked
             self.update()
             self.toggled.emit(self._checked)
@@ -6930,6 +8154,8 @@ class MatteSwitch(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
+        if not self.isEnabled():
+            p.setOpacity(0.38)
         w, h = self.width(), self.height()
         r = h / 2.0
         pad = max(2, int(round(h * 0.125)))
@@ -6939,6 +8165,79 @@ class MatteSwitch(QWidget):
         knob_x = w - knob - pad if self._checked else pad
         p.setBrush(QColor("#141416") if self._checked else QColor("#FFFFFF"))
         p.drawEllipse(QRectF(knob_x, pad, knob, knob))
+
+
+_HL_SUBSWITCH_ATTRS = (
+    "hl_vram_steady_sw",
+    "hl_gl_shadow_sw",
+    "hl_gl_uniform_sw",
+    "hl_gl_err_sw",
+    "hl_direct_ram_sw",
+    "hl_async_con_sw",
+    "hl_thread_sculpt_sw",
+    "hl_font_cache_sw",
+    "hl_fmod_cap_sw",
+    "hl_vram_tele_sw",
+    "hl_safe_mode_sw",
+)
+
+
+def bind_hatelove_master_switch(app, agent_on):
+    """Синхронизирует дочерние тумблеры HATElove Agent с главным переключателем hl_agent_sw."""
+    subs = [getattr(app, name, None) for name in _HL_SUBSWITCH_ATTRS]
+    subs = [sw for sw in subs if sw is not None]
+
+    for sw in subs:
+        sw.setEnabled(bool(agent_on))
+        if not agent_on:
+            sw.setChecked(False, emit=False)
+
+    if getattr(app, "_hl_master_wired", False):
+        return
+    master = getattr(app, "hl_agent_sw", None)
+    if master is None:
+        return
+    app._hl_master_wired = True
+
+    def _on_master_toggled(checked):
+        if getattr(app, "_hl_master_syncing", False):
+            return
+        app._hl_master_syncing = True
+        try:
+            cur_subs = [(name, getattr(app, name, None)) for name in _HL_SUBSWITCH_ATTRS]
+            cur_subs = [(name, sw) for name, sw in cur_subs if sw is not None]
+            if not checked:
+                prev = {name: sw.isChecked() for name, sw in cur_subs}
+                if any(prev.values()):
+                    app._hl_saved_substates = prev
+                for _, sw in cur_subs:
+                    sw.setChecked(False, emit=True)
+                    sw.setEnabled(False)
+            else:
+                for _, sw in cur_subs:
+                    sw.setEnabled(True)
+                saved = getattr(app, "_hl_saved_substates", None)
+                if not saved:
+                    pzopt_on = is_pzopt_present((getattr(app, "cfg", None) or {}).get("pz_dir", ""))
+                    saved = {
+                        "hl_vram_steady_sw": not pzopt_on,
+                        "hl_gl_shadow_sw": False,
+                        "hl_gl_uniform_sw": False,
+                        "hl_gl_err_sw": not pzopt_on,
+                        "hl_direct_ram_sw": True,
+                        "hl_async_con_sw": True,
+                        "hl_thread_sculpt_sw": not pzopt_on,
+                        "hl_font_cache_sw": True,
+                        "hl_fmod_cap_sw": True,
+                        "hl_vram_tele_sw": True,
+                        "hl_safe_mode_sw": False,
+                    }
+                for name, sw in cur_subs:
+                    sw.setChecked(bool(saved.get(name, False)), emit=True)
+        finally:
+            app._hl_master_syncing = False
+
+    master.toggled.connect(_on_master_toggled)
 
 class AutoTuneResultDialog(QDialog):
     def __init__(self, parent, title, summary_text, steam_cmd):
@@ -7781,16 +9080,19 @@ class PzOptProgressDialog(QDialog):
     def __init__(self, parent, title="Установка PZ_Optimization"):
         super().__init__(parent)
         self._can_close = False
+        self._last_raw_stage = None
+        self._last_clean_text = None
+        self._last_pct = None
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setModal(True)
+        self.setFixedSize(612, 206)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 16, 16, 16)
-        outer.setSizeConstraint(QVBoxLayout.SetFixedSize)
 
         self.card = QFrame()
-        self.card.setFixedWidth(580)
+        self.card.setFixedSize(580, 174)
         self.card.setStyleSheet(f"QFrame {{ background-color: {BG_RAIL}; border: 1px solid {BORDER_LIGHT}; border-radius: 18px; }}")
         shadow = QGraphicsDropShadowEffect(self.card)
         shadow.setBlurRadius(30)
@@ -7800,39 +9102,88 @@ class PzOptProgressDialog(QDialog):
         outer.addWidget(self.card)
 
         lay = QVBoxLayout(self.card)
-        lay.setContentsMargins(26, 24, 26, 24)
-        lay.setSpacing(14)
+        lay.setContentsMargins(26, 22, 26, 22)
+        lay.setSpacing(12)
 
-        t_lbl = QLabel(title)
-        t_lbl.setFont(QFont("Segoe UI", 13, QFont.Bold))
-        t_lbl.setWordWrap(True)
-        t_lbl.setStyleSheet(f"color: {ACCENT_MINT}; border: none; background: transparent;")
-        lay.addWidget(t_lbl)
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(12)
 
-        self.stage_lbl = QLabel("Подготовка установки...")
+        self.title_lbl = QLabel(title)
+        self.title_lbl.setFont(QFont("Segoe UI", 13, QFont.Bold))
+        self.title_lbl.setStyleSheet(f"color: {ACCENT_MINT}; border: none; background: transparent;")
+        self.title_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        hdr.addWidget(self.title_lbl, 1)
+
+        self.pct_lbl = QLabel("")
+        self.pct_lbl.setFixedWidth(56)
+        self.pct_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.pct_lbl.setFont(QFont("Consolas", 11, QFont.Bold))
+        self.pct_lbl.setStyleSheet(f"color: {ACCENT_YELLOW}; border: none; background: transparent;")
+        hdr.addWidget(self.pct_lbl)
+        lay.addLayout(hdr)
+
+        self.stage_lbl = QLabel("Подготовка...")
         self.stage_lbl.setFont(QFont("Segoe UI", 10))
         self.stage_lbl.setStyleSheet(f"color: {TEXT_MAIN}; border: none; background: transparent;")
         self.stage_lbl.setWordWrap(True)
-        self.stage_lbl.setMinimumHeight(56)
+        self.stage_lbl.setFixedHeight(54)
         self.stage_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.stage_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.MinimumExpanding)
         lay.addWidget(self.stage_lbl)
 
-        bar = QProgressBar()
-        bar.setRange(0, 0)
-        bar.setTextVisible(False)
-        bar.setFixedHeight(8)
-        bar.setStyleSheet(
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        self.bar.setStyleSheet(
             f"QProgressBar {{ background-color: {BG_INPUT}; border: none; border-radius: 4px; }}"
             f"QProgressBar::chunk {{ background-color: {ACCENT_MINT}; border-radius: 4px; }}"
         )
-        lay.addWidget(bar)
+        lay.addWidget(self.bar)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        p = self.parentWidget()
+        if p is not None and p.isVisible():
+            geo = p.frameGeometry()
+            self.move(
+                geo.x() + (geo.width() - self.width()) // 2,
+                geo.y() + (geo.height() - self.height()) // 2,
+            )
+        else:
+            scr = QApplication.primaryScreen().availableGeometry()
+            self.move(
+                scr.x() + (scr.width() - self.width()) // 2,
+                scr.y() + (scr.height() - self.height()) // 2,
+            )
 
     def set_stage(self, text):
-        self.stage_lbl.setText(str(text))
-        self.stage_lbl.adjustSize()
-        self.card.adjustSize()
-        self.adjustSize()
+        raw = str(text or "")
+        if raw == self._last_raw_stage:
+            return
+        self._last_raw_stage = raw
+
+        m = re.search(r"\s*\((\d{1,3})%\)", raw)
+        if m:
+            pct = max(0, min(100, int(m.group(1))))
+            clean = re.sub(r"\s*\(\d{1,3}%\)", "", raw).strip()
+            if clean != self._last_clean_text:
+                self.stage_lbl.setText(clean)
+                self._last_clean_text = clean
+            if pct != self._last_pct:
+                self.pct_lbl.setText(f"{pct}%")
+                if self.bar.maximum() != 100:
+                    self.bar.setRange(0, 100)
+                self.bar.setValue(pct)
+                self._last_pct = pct
+        else:
+            if raw != self._last_clean_text:
+                self.stage_lbl.setText(raw)
+                self._last_clean_text = raw
+            if self._last_pct is not None:
+                self.pct_lbl.setText("")
+                self.bar.setRange(0, 0)
+                self._last_pct = None
 
     def finish(self, _ok=True, _msg=""):
         self._can_close = True
@@ -7963,6 +9314,24 @@ class SwitchesGridOverlay(QFrame):
                     ("chunk_follow_sw", "Сетка чанков за камерой", "Смещает центр прогрузки чанков по направлению камеры (chunkGridFollowView) — меньше чёрных краёв при езде.", "chunk_follow_view", True),
                 ],
             ),
+            (
+                "HATELOVE AGENT (КЛИЕНТСКИЙ JAVA-АГЕНТ)",
+                ACCENT_ORANGE,
+                [
+                    ("hl_agent_sw", "Включить HATElove Agent (v1.2)", "Подключает клиентский hatelove-agent.jar (кэш шрифтов, FMOD Cap, Async лог, VRAM/DirectRAM для слабых ПК).", "hatelove_agent_enabled", True),
+                    ("hl_font_cache_sw", "LRU-кэш замера шрифтов UI", "Кэширует MeasureStringX/Y и AngelCodeFont.getWidth (до 99% попаданий, ускоряет инвентарь и меню).", "hatelove_font_cache", True),
+                    ("hl_fmod_cap_sw", "FMOD 3D-Voice Cap (орды)", "Ограничивает лишние дальние 3D-звуки зомби в толпе, сохраняя звуки ближе 6 клеток, выстрелы и VOIP.", "hatelove_fmod_voice_cap", True),
+                    ("hl_vram_steady_sw", "VRAM Steady (без PZ_Opt)", "Переиспользует буферы GL_STREAM_DRAW с авто-защитой LagGuard (автоматически уступает PZ_Optimization).", "hatelove_vram_steady", True),
+                    ("hl_gl_shadow_sw", "OpenGL State Shadowing (без PZ_Opt)", "Отсекает дублирующие GL-вызовы со сбросом на FBO/SwapBuffers (автоматически уступает PZ_Optimization).", "hatelove_gl_state_shadow", False),
+                    ("hl_gl_uniform_sw", "OpenGL Uniform Shadowing (без PZ_Opt)", "Фильтрует повторные glUniform* (автоматически уступает PZ_Optimization).", "hatelove_gl_uniform_shadow", False),
+                    ("hl_gl_err_sw", "Фильтр glGetError / glFinish (без PZ_Opt)", "Убирает блокирующие опросы драйвера и меняет glFinish на glFlush.", "hatelove_gl_error_filter", True),
+                    ("hl_direct_ram_sw", "Контроль Direct RAM (Off-Heap)", "Отслеживает нативную память DirectByteBuffer и мягко чистит её через concurrent GC на 8 ГБ ПК.", "hatelove_direct_ram_guard", True),
+                    ("hl_async_con_sw", "Async анти-спам console.txt", "Выносит запись логов игры в фоновый поток и схлопывает повторяющиеся ошибки модов.", "hatelove_async_console", True),
+                    ("hl_thread_sculpt_sw", "Скульптор приоритетов потоков (без PZ_Opt)", "Повышает главный поток рендера и снижает фоновые потоки очистки/сохранения.", "hatelove_thread_sculpt", True),
+                    ("hl_vram_tele_sw", "Телеметрия VRAM и 1%-low", "Раз в секунду пишет VRAM и детектор шипов в фон без нагрузки на RenderThread.", "hatelove_vram_telemetry", True),
+                    ("hl_safe_mode_sw", "Безопасный режим агента (Safe Mode)", "Временно отключает все хуки агента без удаления JAR (для быстрой диагностики).", "hatelove_safe_mode", False),
+                ],
+            ),
         ]
 
         for sec_title, sec_color, rows in sections:
@@ -8039,6 +9408,8 @@ class SwitchesGridOverlay(QFrame):
             "tiered_zombies_sw", "blood_decals_sw",
             "shm_sw", "gc_threads_sw", "jit_cache_sw", "zgc_uncommit_sw", "pretouch_sw",
             "ultra_stab_sw", "pzopt_fsr1_sw", "chunk_follow_sw",
+            "hl_agent_sw", "hl_vram_steady_sw", "hl_gl_shadow_sw", "hl_gl_uniform_sw",
+            "hl_gl_err_sw", "hl_direct_ram_sw", "hl_async_con_sw", "hl_thread_sculpt_sw", "hl_safe_mode_sw",
         )
         total = len(attrs)
         active = sum(1 for a in attrs if hasattr(self.app, a) and getattr(self.app, a).isChecked())
@@ -8196,8 +9567,16 @@ class LutyOptimizerApp(QMainWindow):
 
         has_cfg_file = os.path.isfile(CONFIG_PATH)
         self.cfg = load_config()
-        if not has_cfg_file:
-            sync_cfg_from_game_options(self.cfg)
+        opt_newer = (
+            os.path.isfile(OPTIONS_PATH)
+            and (
+                (not has_cfg_file)
+                or (os.path.getmtime(OPTIONS_PATH) > os.path.getmtime(CONFIG_PATH) + 1.0)
+            )
+        )
+        if opt_newer and sync_cfg_from_game_options(self.cfg):
+            save_config(self.cfg)
+        self._last_options_mtime = os.path.getmtime(OPTIONS_PATH) if os.path.isfile(OPTIONS_PATH) else 0.0
         self.specs = None
         self.running = True
         self._drag_pos = None
@@ -8261,6 +9640,7 @@ class LutyOptimizerApp(QMainWindow):
         self._srv_poll_timer.timeout.connect(self._refresh_afterlight_status)
         self._srv_poll_timer.start(30 * 1000)
         QTimer.singleShot(800, self._refresh_afterlight_status)
+        QTimer.singleShot(1400, self._check_agent_crash_notice)
 
         threading.Thread(target=self._bg_detect_specs, daemon=True).start()
         threading.Thread(target=self._bg_telemetry_loop, daemon=True).start()
@@ -8273,6 +9653,21 @@ class LutyOptimizerApp(QMainWindow):
 
     def show_info(self, title, body):
         CleanDialog(self._active_modal_parent(), title, body, ok_text="Понятно").exec()
+
+    def _check_agent_crash_notice(self):
+        st = _load_agent_crash_state()
+        if not st.get("pending_notice"):
+            return
+        st["pending_notice"] = False
+        _save_agent_crash_state(st)
+        self.show_info(
+            "Crash Watchdog: защита запуска",
+            f"Последний запуск Project Zomboid завершился слишком быстро ({st.get('duration_sec', '?')} с, "
+            f"код {st.get('exit_code', '?')}, {st.get('crash_ts', '')}).\n\n"
+            "Для защиты игры HATElove Agent (hatelove-agent.jar) автоматически переведён в режим обхода "
+            "на один следующий запуск.\n\n"
+            f"Подробности можно посмотреть в {HATELOVE_AGENT_LOG_PATH} и во вкладке «Диагностика»."
+        )
 
     def _on_server_status_ready(self, info):
         if hasattr(self, "server_banner"):
@@ -8543,8 +9938,8 @@ class LutyOptimizerApp(QMainWindow):
         )
 
         target_addr = f"{ServerVoteBanner.SERVER_IP}:{ServerVoteBanner.SERVER_PORT}"
-        if getattr(sys, "frozen", False):
-            cmd = [sys.executable, pz_exe, "+connect", target_addr]
+        if IS_COMPILED:
+            cmd = [get_app_exe_path(), pz_exe, "+connect", target_addr]
         else:
             cmd = [sys.executable, os.path.abspath(__file__), pz_exe, "+connect", target_addr]
 
@@ -8598,7 +9993,7 @@ class LutyOptimizerApp(QMainWindow):
         logo = QLabel("HATElove")
         logo.setFont(QFont("Segoe UI", 15, QFont.Bold))
         logo.setStyleSheet("color: #FFFFFF; letter-spacing: 0.5px; background: transparent; border: none;")
-        sub_logo = QLabel("OPTIMIZATOR")
+        sub_logo = QLabel("OPTIMIZATION")
         sub_logo.setFont(QFont("Consolas", 8, QFont.Bold))
         sub_logo.setStyleSheet("color: #A3E635; letter-spacing: 2.5px; background: transparent; border: none;")
         brand_box.addWidget(logo)
@@ -8726,10 +10121,15 @@ class LutyOptimizerApp(QMainWindow):
 
         # Top Header Bar
         hdr = QHBoxLayout()
-        self.page_title = QLabel("HATElove_optimizator")
+        self.page_title = QLabel("HATELOVE OPTIMIZATION")
         self.page_title.setFont(QFont("Segoe UI", 20, QFont.Bold))
         self.page_title.setStyleSheet(f"color: {TEXT_MAIN};")
         hdr.addWidget(self.page_title)
+
+        self.ver_lbl = QLabel(f"v{APP_VERSION}")
+        self.ver_lbl.setFont(QFont("Consolas", 10, QFont.Bold))
+        self.ver_lbl.setStyleSheet(f"color: {TEXT_SUB}; padding-left: 6px; padding-bottom: 4px; border: none; background: transparent;")
+        hdr.addWidget(self.ver_lbl, 0, Qt.AlignBottom)
         hdr.addStretch()
 
         self.toast_lbl = QLabel("")
@@ -9103,7 +10503,7 @@ class LutyOptimizerApp(QMainWindow):
         r1.addWidget(b_br)
         b_lay.addLayout(r1)
 
-        exe_ref = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
+        exe_ref = get_app_exe_path()
         self.steam_cmd_str = f'"{exe_ref}" %command%'
 
         r2 = QHBoxLayout()
@@ -9242,7 +10642,7 @@ class LutyOptimizerApp(QMainWindow):
             ("Текстуры авто:", "vehicle_tex_selector", [("1", "256px"), ("2", "512px"), ("3", "1024px"), ("4", "2048px")], "vehicle_tex", "4"),
             ("Режим экрана:", "display_mode_selector", [("borderless", "Без рамок"), ("fullscreen", "Полный экран")], "display_mode", "borderless"),
             ("Макс. зум:", "max_zoom_selector", [("75", "75%"), ("100", "100%"), ("125", "125%"), ("150", "150%"), ("175", "175%"), ("200", "200%"), ("250", "∞")], "max_zoom", "250"),
-            ("Прогрузка чанков:", "chunk_grid_selector", [("auto", "Авто"), ("7", "7×7"), ("9", "9×9"), ("11", "11×11"), ("13", "13×13")], "chunk_grid", "auto"),
+            ("Прогрузка чанков:", "chunk_grid_selector", [("auto", "Авто"), ("9", "9×9"), ("11", "11×11"), ("13", "13×13"), ("15", "15×15"), ("0", "Сток")], "chunk_grid", "auto"),
         ]:
             r = QHBoxLayout()
             r.setSpacing(8)
@@ -9647,13 +11047,19 @@ class LutyOptimizerApp(QMainWindow):
         lt = QLabel("Анализ console.txt (ошибки модов)")
         lt.setFont(QFont("Segoe UI", 10, QFont.Bold))
         lt.setStyleSheet(f"color: {TEXT_MAIN};")
-        lb = QPushButton("Обновить")
-        lb.setFixedSize(90, 28)
+        pb = QPushButton("perf_log / VRAM")
+        pb.setFixedSize(118, 28)
+        pb.setCursor(QCursor(Qt.PointingHandCursor))
+        pb.setStyleSheet(btn_css)
+        pb.clicked.connect(self.run_perf_scan)
+        lb = QPushButton("console.txt")
+        lb.setFixedSize(92, 28)
         lb.setCursor(QCursor(Qt.PointingHandCursor))
         lb.setStyleSheet(btn_css)
         lb.clicked.connect(self.run_console_scan)
         lh.addWidget(lt)
         lh.addStretch()
+        lh.addWidget(pb)
         lh.addWidget(lb)
         left_box.addLayout(lh)
 
@@ -9683,8 +11089,10 @@ class LutyOptimizerApp(QMainWindow):
 
     def select_tab(self, idx):
         self.stack.setCurrentIndex(idx)
-        titles = {0: "HATElove_optimizator", 1: "Графика и Java", 2: "Система Windows", 3: "Шейдер от Валентина", 4: "Диагностика и очистка"}
-        self.page_title.setText(titles.get(idx, "HATElove_optimizator"))
+        titles = {0: "HATELOVE OPTIMIZATION", 1: "Графика и Java", 2: "Система Windows", 3: "Шейдер от Валентина", 4: "Диагностика и очистка"}
+        self.page_title.setText(titles.get(idx, "HATELOVE OPTIMIZATION"))
+        if hasattr(self, "ver_lbl"):
+            self.ver_lbl.setVisible(idx == 0)
 
         for i, btn in self.nav_buttons.items():
             if i == idx:
@@ -9743,13 +11151,24 @@ class LutyOptimizerApp(QMainWindow):
             self.reshade_status_lbl.setStyleSheet(f"color: {TEXT_MAIN}; border: none;")
 
     def launch_reshade_setup(self):
-        setup_exe = get_resource_path("ReShade_Setup_6.8.0.exe")
-        if not setup_exe:
-            webbrowser.open("https://reshade.me/")
-            return
         pz_dir = os.path.normpath(self.path_entry.text().strip())
         if pz_dir and os.path.exists(pz_dir):
             QApplication.clipboard().setText(pz_dir)
+
+        setup_exe = get_resource_path("ReShade_Setup_6.8.0.exe")
+        if not setup_exe:
+            webbrowser.open("https://reshade.me/")
+            self._side_guide = RightSideGuide(
+                "Скачивание ReShade",
+                "Открыт официальный сайт ReShade. Путь к папке игры уже скопирован в буфер обмена (если путь существует).\n\n"
+                "1. Скачайте установщик ReShade с сайта и запустите его.\n"
+                "2. Вставьте путь папки (Ctrl+V) и выберите ProjectZomboid64.exe.\n"
+                "3. Выберите OpenGL и отметьте пакет «SweetFX by CeeJay.dk».\n"
+                "4. После установки нажмите «Установить шейдер»."
+            )
+            self._side_guide.show()
+            return
+
         subprocess.Popen([setup_exe])
         self._side_guide = RightSideGuide(
             "Установка ReShade 6.8.0",
@@ -10196,6 +11615,18 @@ class LutyOptimizerApp(QMainWindow):
         self.cfg["pzopt_fsr1"] = self.pzopt_fsr1_sw.isChecked()
         self.cfg["chunk_grid"] = self.chunk_grid_selector.value
         self.cfg["chunk_follow_view"] = self.chunk_follow_sw.isChecked()
+        self.cfg["hatelove_agent_enabled"] = self.hl_agent_sw.isChecked()
+        self.cfg["hatelove_vram_steady"] = self.hl_vram_steady_sw.isChecked()
+        self.cfg["hatelove_gl_state_shadow"] = self.hl_gl_shadow_sw.isChecked()
+        self.cfg["hatelove_gl_uniform_shadow"] = self.hl_gl_uniform_sw.isChecked()
+        self.cfg["hatelove_gl_error_filter"] = self.hl_gl_err_sw.isChecked()
+        self.cfg["hatelove_direct_ram_guard"] = self.hl_direct_ram_sw.isChecked()
+        self.cfg["hatelove_async_console"] = self.hl_async_con_sw.isChecked()
+        self.cfg["hatelove_thread_sculpt"] = self.hl_thread_sculpt_sw.isChecked()
+        self.cfg["hatelove_font_cache"] = self.hl_font_cache_sw.isChecked()
+        self.cfg["hatelove_fmod_voice_cap"] = self.hl_fmod_cap_sw.isChecked()
+        self.cfg["hatelove_vram_telemetry"] = self.hl_vram_tele_sw.isChecked()
+        self.cfg["hatelove_safe_mode"] = self.hl_safe_mode_sw.isChecked()
         self.cfg["show_hud"] = self.hud_sw.isChecked()
         self.cfg["hud_corner"] = self.corner_selector.value
         for k, sw in self.sys_switches.items():
@@ -10242,6 +11673,20 @@ class LutyOptimizerApp(QMainWindow):
         self.pzopt_fsr1_sw.setChecked(cfg.get("pzopt_fsr1", False))
         self.chunk_grid_selector.select(str(cfg.get("chunk_grid", "auto")))
         self.chunk_follow_sw.setChecked(cfg.get("chunk_follow_view", True))
+        agent_on = bool(cfg.get("hatelove_agent_enabled", True))
+        self.hl_agent_sw.setChecked(agent_on)
+        self.hl_vram_steady_sw.setChecked(agent_on and cfg.get("hatelove_vram_steady", True))
+        self.hl_gl_shadow_sw.setChecked(agent_on and cfg.get("hatelove_gl_state_shadow", False))
+        self.hl_gl_uniform_sw.setChecked(agent_on and cfg.get("hatelove_gl_uniform_shadow", False))
+        self.hl_gl_err_sw.setChecked(agent_on and cfg.get("hatelove_gl_error_filter", True))
+        self.hl_direct_ram_sw.setChecked(agent_on and cfg.get("hatelove_direct_ram_guard", True))
+        self.hl_async_con_sw.setChecked(agent_on and cfg.get("hatelove_async_console", True))
+        self.hl_thread_sculpt_sw.setChecked(agent_on and cfg.get("hatelove_thread_sculpt", True))
+        self.hl_font_cache_sw.setChecked(agent_on and cfg.get("hatelove_font_cache", True))
+        self.hl_fmod_cap_sw.setChecked(agent_on and cfg.get("hatelove_fmod_voice_cap", True))
+        self.hl_vram_tele_sw.setChecked(agent_on and cfg.get("hatelove_vram_telemetry", True))
+        self.hl_safe_mode_sw.setChecked(agent_on and cfg.get("hatelove_safe_mode", False))
+        bind_hatelove_master_switch(self, agent_on)
         self.hud_sw.setChecked(cfg.get("show_hud", True))
         self.corner_selector.select(str(cfg.get("hud_corner", "top_left")))
         self.selected_mode = cfg["fps_mode"]
@@ -10317,7 +11762,7 @@ class LutyOptimizerApp(QMainWindow):
             "[ МОДЫ ДВИЖКА ]",
             f"  PZ_Optimization: {'Установлен' if pzo_on else 'Не установлен'} (ключей в options.ini: {pzo_keys_cnt})",
             f"  Ультра-стаб.   : {on_off(cfg.get('ultra_stability'))} | FSR 1.0 (50–67%): {on_off(cfg.get('pzopt_fsr1'))}",
-            f"  Чанки (PZ_Opt) : {'Авто' if str(cfg.get('chunk_grid', 'auto')) == 'auto' else str(cfg.get('chunk_grid')) + '×' + str(cfg.get('chunk_grid'))} | За камерой: {on_off(cfg.get('chunk_follow_view', True))}",
+            f"  Чанки (PZ_Opt) : {'Авто' if str(cfg.get('chunk_grid', 'auto')) == 'auto' else ('Сток (19×19)' if str(cfg.get('chunk_grid')) == '0' else str(cfg.get('chunk_grid')) + '×' + str(cfg.get('chunk_grid')))} | За камерой: {on_off(cfg.get('chunk_follow_view', True))}",
             f"  ZombieBuddy    : {'Установлен' if zb_on else 'Не установлен'} | Режим Viewpoint: {on_off(cfg.get('viewpoint_mode'))}",
             "",
             "[ СИСТЕМА WINDOWS ]",
@@ -10427,17 +11872,16 @@ class LutyOptimizerApp(QMainWindow):
             except Exception as e:
                 ok_jvm, msg_jvm = False, str(e)
             try:
-                if cfg_copy.get("force_gpu"):
-                    enforce_dedicated_gpu(cfg_copy.get("pz_dir", ""))
+                enforce_dedicated_gpu(cfg_copy.get("pz_dir", ""), enable=cfg_copy.get("force_gpu", True))
                 set_disable_fso(cfg_copy.get("pz_dir", ""), enable=cfg_copy.get("disable_fso", False))
                 set_win11_windowed_opt(enable=cfg_copy.get("win11_windowed_opt", True))
                 apply_nvidia_opengl_profile(
                     cfg_copy.get("pz_dir", ""),
                     enable=cfg_copy.get("nv_opengl_dxgi", True),
                     vsync=cfg_copy.get("vsync", False),
+                    gl_threaded=cfg_copy.get("gl_threaded", False),
                 )
-                if cfg_copy.get("disable_gamedvr"):
-                    set_disable_gamedvr(True)
+                set_disable_gamedvr(bool(cfg_copy.get("disable_gamedvr", True)))
                 if cfg_copy.get("autostart_tray", False):
                     set_windows_autostart_tray(True)
                 elif cfg_copy.get("autostart_launcher", False):
@@ -10452,6 +11896,14 @@ class LutyOptimizerApp(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_auto_apply_done(self, ok_jvm, msg_jvm, msg_opt):
+        if os.path.isfile(OPTIONS_PATH):
+            try:
+                self._last_options_mtime = max(
+                    getattr(self, "_last_options_mtime", 0.0),
+                    os.path.getmtime(OPTIONS_PATH),
+                )
+            except OSError:
+                pass
         self._auto_apply_busy = False
         if getattr(self, "_auto_apply_pending", False):
             self._start_bg_auto_apply()
@@ -10508,26 +11960,28 @@ class LutyOptimizerApp(QMainWindow):
 
     def save_all(self, silent=False):
         if silent:
-            self._apply_core()
+            self._apply_core(respect_sync_flag=True)
             return
         self.apply_now_dialog()
 
-    def _apply_core(self):
+    def _apply_core(self, respect_sync_flag=False):
         cfg = self.collect_config()
         save_config(cfg)
         ok_jvm, msg_jvm = apply_jvm_patch(cfg)
-        _, msg_opt = apply_options_patch(cfg)
-        if cfg["force_gpu"]:
-            enforce_dedicated_gpu(cfg["pz_dir"])
+        if (not respect_sync_flag) or cfg.get("sync_options_on_launch", False):
+            _, msg_opt = apply_options_patch(cfg)
+        else:
+            msg_opt = "Свободный режим (options.ini не перезаписывался)"
+        enforce_dedicated_gpu(cfg["pz_dir"], enable=cfg.get("force_gpu", True))
         set_disable_fso(cfg["pz_dir"], enable=cfg.get("disable_fso", False))
         set_win11_windowed_opt(enable=cfg.get("win11_windowed_opt", True))
         apply_nvidia_opengl_profile(
             cfg.get("pz_dir", ""),
             enable=cfg.get("nv_opengl_dxgi", True),
             vsync=cfg.get("vsync", False),
+            gl_threaded=cfg.get("gl_threaded", False),
         )
-        if cfg.get("disable_gamedvr"):
-            set_disable_gamedvr(True)
+        set_disable_gamedvr(bool(cfg.get("disable_gamedvr", True)))
         self.refresh_summary()
         return ok_jvm, msg_jvm, msg_opt
 
@@ -10548,17 +12002,16 @@ class LutyOptimizerApp(QMainWindow):
             emit("Обновление options.ini и пресета PZ_Optimization...")
             _, msg_opt = apply_options_patch(cfg)
             emit("Применение параметров Windows и драйвера NVIDIA...")
-            if cfg["force_gpu"]:
-                enforce_dedicated_gpu(cfg["pz_dir"])
+            enforce_dedicated_gpu(cfg["pz_dir"], enable=cfg.get("force_gpu", True))
             set_disable_fso(cfg["pz_dir"], enable=cfg.get("disable_fso", False))
             set_win11_windowed_opt(enable=cfg.get("win11_windowed_opt", True))
             apply_nvidia_opengl_profile(
                 cfg.get("pz_dir", ""),
                 enable=cfg.get("nv_opengl_dxgi", True),
                 vsync=cfg.get("vsync", False),
+                gl_threaded=cfg.get("gl_threaded", False),
             )
-            if cfg.get("disable_gamedvr"):
-                set_disable_gamedvr(True)
+            set_disable_gamedvr(bool(cfg.get("disable_gamedvr", True)))
             return ok_jvm, msg_jvm, msg_opt
 
         ok_jvm, msg_jvm, msg_opt = self.run_with_loader("Применение настроек", "Запись конфигов...", _work)
@@ -10570,32 +12023,76 @@ class LutyOptimizerApp(QMainWindow):
             self.show_info("Ошибка Java (выполнен откат)", f"{msg_jvm}\n\nИсходный файл восстановлен из резервной копии.")
 
     def run_auto_tune(self):
+        if is_process_running({"projectzomboid64.exe", "projectzomboid32.exe"}):
+            self.show_info(
+                "Игра запущена",
+                "Закройте Project Zomboid полностью перед автонастройкой, иначе игра заблокирует файлы и перезапишет options.ini при выходе."
+            )
+            return
+
         specs = self.specs or detect_system_specs()
         self.specs = specs
         dlg = AutoTuneDialog(self, specs)
         if dlg.exec() == QDialog.Accepted and dlg.choice:
-            opt_cfg = compute_optimal_config(specs, self.collect_config(), style=dlg.choice)
+            cur_cfg = self.collect_config()
+            pz_dir = cur_cfg.get("pz_dir", "").strip()
+            ok_rb, rb_info = self.run_with_loader(
+                "Резервная копия",
+                "Создание точки отката перед автонастройкой...",
+                lambda emit: create_autotune_rollback_bundle(pz_dir, stage_cb=emit),
+            )
+
+            opt_cfg = compute_optimal_config(specs, cur_cfg, style=dlg.choice)
             self.cfg = opt_cfg
             self.apply_cfg_to_ui(opt_cfg)
+            save_config(opt_cfg)
+            opt_cfg_snap = dict(opt_cfg)
+
+            def _apply_opt_bg(emit):
+                emit("Этап 1/3: Настройка и проверка параметров Java (JVM)...")
+                ok_j, msg_j = apply_jvm_patch(opt_cfg_snap, specs=specs)
+                emit("Этап 2/3: Запись оптимальных настроек графики (options.ini)...")
+                _, msg_o = apply_options_patch(opt_cfg_snap)
+                emit("Этап 3/3: Применение параметров Windows и профиля NVIDIA...")
+                enforce_dedicated_gpu(opt_cfg_snap.get("pz_dir", ""), enable=opt_cfg_snap.get("force_gpu", True))
+                set_disable_fso(opt_cfg_snap.get("pz_dir", ""), enable=opt_cfg_snap.get("disable_fso", False))
+                set_win11_windowed_opt(enable=opt_cfg_snap.get("win11_windowed_opt", True))
+                apply_nvidia_opengl_profile(
+                    opt_cfg_snap.get("pz_dir", ""),
+                    enable=opt_cfg_snap.get("nv_opengl_dxgi", True),
+                    vsync=opt_cfg_snap.get("vsync", False),
+                    gl_threaded=opt_cfg_snap.get("gl_threaded", False),
+                )
+                set_disable_gamedvr(bool(opt_cfg_snap.get("disable_gamedvr", True)))
+                return ok_j, msg_j, msg_o
+
             ok_jvm, msg_jvm, msg_opt = self.run_with_loader(
                 "Автонастройка",
                 "Применение оптимальных параметров Java и графики...",
-                lambda _e: self._apply_core(),
+                _apply_opt_bg,
             )
+            self.refresh_summary()
 
             pz_dir = opt_cfg.get("pz_dir", "").strip()
             pzopt_summary = "пропущено пользователем"
             if dlg.install_pzopt:
                 if pz_dir and os.path.exists(os.path.join(pz_dir, "ProjectZomboid64.json")):
                     try:
-                        ok_pzo, msg_pzo = self.run_with_loader(
+                        def _pzo_bg(emit):
+                            ok_p, msg_p = check_pzopt_update(pz_dir, specs=specs, cfg=opt_cfg_snap, stage_cb=emit)
+                            preset_l = ""
+                            if ok_p:
+                                emit("Финализация: активация агента и пресета HATELOVE_OPTIMIZATION...")
+                                ensure_pzopt_agent_first(pz_dir, enable=True)
+                                preset_l = apply_pzopt_recommended_preset(specs, opt_cfg_snap, force_reset=True)
+                            return ok_p, msg_p, preset_l
+
+                        ok_pzo, msg_pzo, preset_lbl = self.run_with_loader(
                             "PZ_Optimization (актуальная версия)",
                             "Проверка и установка последней версии PZ_Optimization...",
-                            lambda emit: check_pzopt_update(pz_dir, specs=specs, cfg=opt_cfg, stage_cb=emit),
+                            _pzo_bg,
                         )
                         if ok_pzo:
-                            ensure_pzopt_agent_first(pz_dir, enable=True)
-                            preset_lbl = apply_pzopt_recommended_preset(specs, opt_cfg, force_reset=True)
                             pzopt_summary = f"актуальная версия!\nПресет: {preset_lbl}"
                         else:
                             short_err = msg_pzo.splitlines()[0] if msg_pzo else "ошибка установки"
@@ -10648,6 +12145,31 @@ class LutyOptimizerApp(QMainWindow):
                 else:
                     vp_summary = "папка ProjectZomboid не указана"
 
+            hl_summary = "отключён"
+            if opt_cfg.get("hatelove_agent_enabled", True):
+                if pz_dir and os.path.exists(os.path.join(pz_dir, "ProjectZomboid64.json")):
+                    try:
+                        def _hl_bg(emit):
+                            ok_h, msg_h = install_or_update_hatelove_agent(pz_dir, stage_cb=emit)
+                            jvm_res = None
+                            if ok_h:
+                                emit("Подключение агента в ProjectZomboid64.json и проверка JVM...")
+                                jvm_res = apply_jvm_patch(opt_cfg, specs=specs)
+                            return ok_h, msg_h, jvm_res
+
+                        ok_hl, msg_hl, hl_jvm = self.run_with_loader(
+                            "HATElove Client Agent",
+                            "Проверка и установка hatelove-agent.jar...",
+                            _hl_bg,
+                        )
+                        if hl_jvm is not None:
+                            ok_jvm, msg_jvm = hl_jvm
+                        hl_summary = msg_hl
+                    except Exception as e:
+                        hl_summary = f"ошибка ({e})"
+                else:
+                    hl_summary = "папка ProjectZomboid не указана"
+
             self.refresh_mod_buttons()
             extra_flags = []
             if opt_cfg.get("pzopt_fsr1"):
@@ -10658,13 +12180,19 @@ class LutyOptimizerApp(QMainWindow):
 
             label = "Максимум FPS" if dlg.choice == "max_fps" else "Комфортный"
             self._toast(f"Автонастройка ({label}) применена ✓", 3500)
+            rb_line = (
+                f"\n• Резервный откат: {os.path.basename(rb_info)} (в папке программы)"
+                if ok_rb else ""
+            )
             summary_txt = (
                 f"• Система: {specs['tier']} ({specs['phys_cores']} ядер, {specs['ram_gb']} ГБ ОЗУ)\n"
                 f"• Java: {msg_jvm}\n"
                 f"• Графика: {msg_opt}\n"
                 f"{flags_line}"
                 f"• PZ_Optimization: {pzopt_summary}\n"
+                f"• HATElove Client Agent: {hl_summary}\n"
                 f"• ZombieBuddy + Viewpoint: {vp_summary}"
+                f"{rb_line}"
             )
             QApplication.clipboard().setText(self.steam_cmd_str)
             AutoTuneResultDialog(
@@ -10682,7 +12210,7 @@ class LutyOptimizerApp(QMainWindow):
     def run_defender_exclusions(self):
         pz_dir = self.collect_config()["pz_dir"]
         hwnd = int(self.winId())
-        _, msg = self.run_with_loader("Windows Defender", "Добавление папок в исключения (UAC)...", lambda _e: add_defender_exclusions(pz_dir, hwnd))
+        _, msg = add_defender_exclusions(pz_dir, hwnd)
         self.show_info("Windows Defender", msg)
 
     def _create_shortcut_manual(self):
@@ -10698,11 +12226,14 @@ class LutyOptimizerApp(QMainWindow):
 
     def test_hud(self):
         save_config(self.collect_config())
-        cmd = [sys.executable, "--hud-test"] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__), "--hud-test"]
+        cmd = [get_app_exe_path(), "--hud-test"] if IS_COMPILED else [sys.executable, os.path.abspath(__file__), "--hud-test"]
         subprocess.Popen(cmd)
 
     def run_console_scan(self):
         self.diag_box.setPlainText(analyze_pz_console())
+
+    def run_perf_scan(self):
+        self.diag_box.setPlainText(analyze_perf_log())
 
     def clean_pz_logs(self):
         logs_dir = os.path.join(ZOMBOID_USER_DIR, "Logs")
@@ -10985,24 +12516,12 @@ class LutyOptimizerApp(QMainWindow):
                     )
                 return
 
-        notes = str(upd.get("notes") or "").strip()
-        if len(notes) > 420:
-            notes = notes[:420].rstrip() + "..."
-        notes_block = f"\n\nЧто нового:\n{notes}" if notes else ""
-
-        dlg = CleanDialog(
-            self._active_modal_parent(),
-            f"Доступно обновление {ver}",
-            f"Вышла новая версия HATElove_optimizator ({ver}, у вас v{APP_VERSION}).{notes_block}\n\n"
-            "Скачать и перезапустить программу автоматически?",
-            ok_text="Обновить сейчас",
-            cancel_text="Позже",
-        )
+        dlg = AppUpdateDialog(self._active_modal_parent(), upd)
         if dlg.exec() != QDialog.Accepted:
             return
 
         dl_url = upd.get("download_url", "")
-        if dl_url and getattr(sys, "frozen", False):
+        if dl_url and IS_COMPILED:
             ok, msg = self.run_with_loader(
                 f"Обновление до {ver}",
                 "Подготовка загрузки с GitHub...",
@@ -11096,6 +12615,43 @@ class LutyOptimizerApp(QMainWindow):
                     self.obs_warn_lbl.show()
             elif self.obs_warn_lbl.isVisible():
                 self.obs_warn_lbl.hide()
+        self._check_external_options_sync()
+
+    def _check_external_options_sync(self):
+        """Автоматически подтягивает изменения из Zomboid/options.ini в открытый лаунчер."""
+        if not getattr(self, "_ui_ready", False) or getattr(self, "_auto_apply_busy", False):
+            return
+        tmr = getattr(self, "_auto_apply_timer", None)
+        if tmr is not None and tmr.isActive():
+            return
+        if not os.path.isfile(OPTIONS_PATH):
+            return
+        try:
+            cur_mtime = os.path.getmtime(OPTIONS_PATH)
+        except OSError:
+            return
+        known_mtime = max(getattr(self, "_last_options_mtime", 0.0), _LAST_WRITTEN_OPTIONS_MTIME)
+        if cur_mtime <= known_mtime + 0.5:
+            self._last_options_mtime = known_mtime
+            return
+
+        self._last_options_mtime = cur_mtime
+        before = dict(self.cfg)
+        if sync_cfg_from_game_options(self.cfg) and self.cfg != before:
+            save_config(self.cfg)
+            prev_ready = self._ui_ready
+            self._ui_ready = False
+            try:
+                self.apply_cfg_to_ui(self.cfg)
+            finally:
+                self._ui_ready = prev_ready
+            self.refresh_summary()
+            self._toast("Синхронизировано с игрой ✓", 2200)
+            self._show_save_popup(
+                "Синхронизация с игрой",
+                "Настройки из options.ini подтянуты в лаунчер",
+                ms=2200,
+            )
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().y() <= 60:
